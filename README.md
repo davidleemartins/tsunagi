@@ -81,8 +81,8 @@ the mixes, it gets moved back to a real device.
 ## Install
 
 The easiest way is the ready-made Linux binary from the
-[v0.1.0 release](https://github.com/davidleemartins/tsunagi/releases/tag/v0.1.0). It's an
-early pre-release. Download `tsunagi-v0.1.0-linux-x86_64.tar.gz`, unpack it and run
+[v0.1.1 release](https://github.com/davidleemartins/tsunagi/releases/tag/v0.1.1). It's an
+early pre-release. Download `tsunagi-v0.1.1-linux-x86_64.tar.gz`, unpack it and run
 `./tsunagi`. You need PipeWire running, and since it's built on Ubuntu 24.04 it may not run
 on anything older.
 
