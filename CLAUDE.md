@@ -126,15 +126,18 @@ DejaVu Sans Mono too). It writes PNGs to `/tmp/shots`; copy the ones you want to
 
 ## Releases
 
-Pushing tags is refused from the cloud. To publish a release, David:
+`.github/workflows/release.yml` makes releases. On every push to `main` it reads the version
+in `Cargo.toml`. If that version has no release yet, it builds the Linux binary, makes the
+tag (`v0.1.0` and so on) and a pre-release titled `Tsunagi patchbay v0.1.0` with
+`RELEASE_NOTES.md` as its notes, and attaches `tsunagi-v0.1.0-linux-x86_64.tar.gz` (binary,
+README, LICENSE) and a `.sha256`. If the version is already released, it stops.
 
-1. Updates the version in `Cargo.toml` (and runs `cargo build` so `Cargo.lock` follows) and
-   `RELEASE_NOTES.md`, in his voice, and merges to `main`.
-2. On github.com: Releases → Draft a new release → new tag `v0.1.0` on `main` → title
-   `Tsunagi patchbay v0.1.0` → paste `RELEASE_NOTES.md` → tick "Set as a pre-release" while
-   it's early → Publish.
-3. `.github/workflows/release.yml` then builds `tsunagi-v0.1.0-linux-x86_64.tar.gz` (binary,
-   README, LICENSE) and a `.sha256`, and attaches them.
+So a new release is:
 
-On the laptop, `git tag v0.1.0 && git push origin v0.1.0` does the same (the workflow makes
-the release from `RELEASE_NOTES.md` if there isn't one).
+1. Bump the version in `Cargo.toml` (run `cargo build` so `Cargo.lock` follows).
+2. Rewrite `RELEASE_NOTES.md` for that version, in David's voice.
+3. Merge to `main`, with David's OK.
+
+Pushing to `main` with a bumped version publishes a release, so don't bump it by accident.
+"Run workflow" on the Actions page runs the same check by hand. A release published on
+github.com, or a `v*` tag pushed from a computer, gets the binary attached too.

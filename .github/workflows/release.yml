@@ -1,18 +1,27 @@
 name: Release
 
-# Runs when a release is published on github.com (which also makes the tag),
-# or when a v* tag is pushed. Builds the Linux binary and attaches it.
+# Makes a pre-release when the version in Cargo.toml has no release yet.
+#
+# - A push to main checks Cargo.toml. If there's no release for that version,
+#   it builds the Linux binary, makes the tag and the release, and attaches the
+#   binary. If there already is one, it stops right away.
+# - "Run workflow" on the Actions page does the same check by hand.
+# - A release published on github.com, or a v* tag pushed from a computer,
+#   builds the binary and attaches it to that release.
 on:
+  push:
+    branches: [main]
+    tags: ["v*"]
   release:
     types: [published]
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release
+  cancel-in-progress: false
 
 jobs:
   linux:
@@ -20,42 +29,71 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      - name: Is there anything to release?
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ $GITHUB_REF == refs/tags/* ]]; then
+            tag=$GITHUB_REF_NAME
+            mode=attach
+          elif [[ $GITHUB_REF == refs/heads/main ]]; then
+            version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+            tag=v$version
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+              echo "$tag is already released, nothing to do."
+              mode=skip
+            else
+              mode=create
+            fi
+          else
+            echo "Releases are only made from main."
+            mode=skip
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "$mode $tag"
+
       - name: Install PipeWire headers
+        if: steps.plan.outputs.mode != 'skip'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libpipewire-0.3-dev libspa-0.2-dev clang pkg-config
 
       - name: Rust
+        if: steps.plan.outputs.mode != 'skip'
         run: |
           rustup update stable --no-self-update
           rustup default stable
 
       - name: Build
+        if: steps.plan.outputs.mode != 'skip'
         run: cargo build --release --locked
 
       - name: Package
+        if: steps.plan.outputs.mode != 'skip'
         id: pkg
         run: |
-          tag=${GITHUB_REF_NAME}
-          name=tsunagi-${tag}-linux-x86_64
+          name=tsunagi-${{ steps.plan.outputs.tag }}-linux-x86_64
           mkdir -p "dist/$name"
           cp target/release/tsunagi README.md LICENSE "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
           echo "name=$name" >> "$GITHUB_OUTPUT"
 
-      - name: Attach to the release
+      - name: Make the release, or attach to it
+        if: steps.plan.outputs.mode != 'skip'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag=${GITHUB_REF_NAME}
+          tag=${{ steps.plan.outputs.tag }}
           name=${{ steps.pkg.outputs.name }}
+          files=("dist/$name.tar.gz" "dist/$name.tar.gz.sha256")
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$tag" "dist/$name.tar.gz" "dist/$name.tar.gz.sha256" \
-              --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$tag" "dist/$name.tar.gz" "dist/$name.tar.gz.sha256" \
-              --repo "$GITHUB_REPOSITORY" --prerelease --title "Tsunagi patchbay $tag" \
-              --notes-file RELEASE_NOTES.md
+            gh release create "$tag" "${files[@]}" \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+              --title "Tsunagi patchbay $tag" --notes-file RELEASE_NOTES.md
           fi
