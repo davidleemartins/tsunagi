@@ -1,0 +1,124 @@
+# Tsunagi patchbay
+
+**繋ぎ** (tsunagi): Japanese for "connection", something that joins one thing to another.
+
+A small audio patch bay for the terminal, on Linux with PipeWire. You make mixes, pick
+which apps and devices go into each one, and choose where you hear them. It's laid out in
+columns, the way Loopback on the Mac does it: sources on the left, channels in the middle,
+outputs on the right.
+
+![The main screen](docs/images/main.png)
+
+## Why I made it
+
+I wanted something like Loopback on Linux that I could keep open in a terminal. qpwgraph can
+already wire all of this up, but I wanted to work in mixes instead of ports: "Firefox and my
+mic go into this mix, and I hear it on my headphones."
+
+## What it does
+
+- **Mixes:** each mix shows up as a normal output (or a mic) that any app can pick.
+- **Sources:** add apps that are playing, mics, other devices or other mixes. Each one has
+  its own volume, mute and on/off.
+- **Channels in pairs:** send a source to `1 2`, `3 4` and so on. Open it to send left and
+  right to different places.
+- **Listen on:** hear a mix on your headphones or speakers, at its own volume.
+- **Mic mixes:** build a mic for calls out of your real mic plus some music.
+- **Meters** on everything, so you can see what's actually playing.
+
+Press `i` for details: the wires as a picture, and the PipeWire names for everything.
+
+![Details, with the wires drawn out](docs/images/details.png)
+
+![A mic mix for calls](docs/images/mic-mix.png)
+
+![Adding a source](docs/images/add-source.png)
+
+It also fits in a small terminal:
+
+![The same screen at 80 by 24](docs/images/narrow.png)
+
+These screenshots are from the real app, running on a test PipeWire with made-up devices.
+`scripts/screenshots.sh` takes them again.
+
+## Nothing sticks around
+
+This was the main thing I wanted.
+
+- Your mixes only exist while Tsunagi is open. Close it and they're gone, and your sound is
+  back to how it was.
+- Open it again and it puts your mixes back from its own save file.
+- It doesn't run in the background, doesn't start with your computer and doesn't add any
+  PipeWire or WirePlumber config.
+- It never changes your default output or mic, or where an app plays to.
+- The only file it writes is `~/.config/tsunagi/setup.toml`. It saves as you go.
+
+One thing to know: WirePlumber may remember the volume of a mix by its name, so a mix can
+come back at the volume you last left it at in your sound settings. Tsunagi sets its own
+volumes when it starts, so its settings win.
+
+## Starting over
+
+Press `R` in the app, or run:
+
+```
+tsunagi --reset
+```
+
+That removes every mix and the save file. If your default output or mic was set to one of
+the mixes, it gets moved back to a real device.
+
+## Install
+
+It's early, so for now you build it yourself. On Kubuntu or Ubuntu:
+
+```
+sudo apt install libpipewire-0.3-dev libspa-0.2-dev clang pkg-config
+cargo install --git https://github.com/davidleemartins/tsunagi
+```
+
+You'll need Rust from [rustup](https://rustup.rs). Then run `tsunagi`.
+
+To build from a copy of the repo instead:
+
+```
+cargo build --release
+./target/release/tsunagi
+```
+
+To remove it, run `tsunagi --reset` first if you want your save file gone, then
+`cargo uninstall tsunagi`.
+
+## Keys
+
+| Key | What it does |
+| --- | --- |
+| `↑` `↓` | move |
+| `tab` `←` `→` | change column |
+| `⏎` | open a source or output, to set left and right on their own |
+| `1`–`9` | send to that pair (or that one channel when opened) |
+| `-` `+` | volume |
+| `m` | mute |
+| `o` | on or off |
+| `space` | turn the whole mix on or off |
+| `a` | add a source, or an output in the listen column |
+| `c` | add a pair of channels |
+| `x` | take it off |
+| `n` `e` `d` | new mix, rename, delete |
+| `i` | details |
+| `R` | reset everything |
+| `?` | all the keys |
+| `q` | quit |
+
+## Other options
+
+```
+tsunagi --help
+```
+
+`--dump` prints what Tsunagi has made right now, and `--headless` runs your saved mixes
+without the screen.
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).
