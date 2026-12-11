@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tsunagi patchbay mockup</title>
+<meta name="claude:search" content="A mockup of a terminal audio patch bay for PipeWire on Linux, drawn as a text interface with box-drawing characters. A simple screen shows mixes, whole apps sent to stereo channel pairs, and outputs to listen on, with a details key that shows ports, drawn wires and PipeWire names. Buttons switch between views: opened, sending with a number, opening an app, details, a half-screen layout, adding a source, a new mix with ready setups, help and closing.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=IBM+Plex+Sans:wght@400;600;700&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#14171c;--ink:#e3e7ec;--mut:#9aa3ad;--line:#2a2f38;--acc:#ffd35c;--term:#0c0f13}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:28px 16px 64px}
+h1{font-size:clamp(30px,4vw,44px);line-height:1.05;margin:0 0 8px;font-weight:700}
+h2{font-size:24px;line-height:1.15;margin:44px 0 12px}
+p{max-width:70ch;margin:0 0 12px}
+.lede{color:var(--mut);margin-bottom:20px}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
+.tabs button{font:600 15px "IBM Plex Sans",sans-serif;min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:#1c2129;color:var(--ink);cursor:pointer}
+.tabs button[aria-pressed=true]{background:var(--acc);color:#14171c;border-color:var(--acc)}
+.tabs button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.win{background:var(--term);border:1px solid var(--line);border-radius:10px;overflow:hidden;box-shadow:0 20px 50px #0008;width:max-content;max-width:100%}
+.bar{display:flex;align-items:center;gap:7px;padding:9px 12px;background:#1b1f26;border-bottom:1px solid var(--line);font:13px "JetBrains Mono",monospace;color:var(--mut)}
+.bar i{width:11px;height:11px;border-radius:50%;background:#3a404a;display:inline-block}
+.bar span{margin-left:8px}
+.scroll{overflow-x:auto}
+pre#t{margin:0;padding:12px 14px;font-family:"JetBrains Mono",ui-monospace,monospace;font-size:clamp(9px,calc((min(100vw,1240px) - 64px)/116/0.6),14px);line-height:1.22;color:#d3d9e0;width:max-content}
+#cap{margin:14px 0 0}
+#cap b{color:var(--acc)}
+.note{font-size:13px;color:var(--mut);margin-top:6px}
+.h{color:#9aa3ad;font-weight:700}.t{color:#fff;font-weight:700}.d{color:#5f6875}.k{color:#ffd35c}.o{color:#8fe0a0}
+.w0{color:#8fa8c8}.w1{color:#ff9f43}.w2{color:#39d0c0}.w3{color:#e86bd6}.c1{color:#ffd35c}.c2{color:#7ab8ff}.c3{color:#c9a0ff}.c4{color:#ff8a8a}
+.dim{opacity:.38}.mix{color:#b8c0ca}
+.sel{background:#2b3747}.pick{background:#4a2846}.dlg{background:#1a2029}.cur{background:#1d242e}.new{background:#3a3418}
+.map{margin-top:8px}
+.row{display:grid;grid-template-columns:minmax(0,13em) minmax(0,1fr);gap:16px;padding:12px 0;border-top:1px solid var(--line)}
+.row b{color:var(--acc)}
+.row p{margin:0}
+code{font-family:"JetBrains Mono",monospace;font-size:.9em;overflow-wrap:anywhere;color:#cfd6de}
+.keys{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr));gap:6px 22px;margin-top:8px}
+.keys div{display:flex;gap:12px;padding:7px 0;border-bottom:1px solid var(--line)}
+kbd{font:700 14px "JetBrains Mono",monospace;color:var(--acc);min-width:4.5em}
+ul{padding-left:1.2em;max-width:72ch}li{margin-bottom:8px}
+@media(max-width:600px){.row{grid-template-columns:1fr;gap:4px}}
+</style>
+</head>
+<body>
+<main>
+<h1>Tsunagi patchbay mockup</h1>
+<p class="lede">Tsunagi patchbay is a PipeWire patch bay for the terminal, laid out in fixed columns like Loopback. The main screen is kept simple: whole apps, stereo channel pairs and where you listen. One key shows everything underneath. You open it when you need it, it puts your setup back, and closing it removes everything it made. The mixes, apps and levels are sample data.</p>
+
+<div class="tabs" role="group" aria-label="Mockup view" id="tabs"></div>
+
+<div class="win">
+  <div class="bar"><i></i><i></i><i></i><span id="size">terminal</span></div>
+  <div class="scroll"><pre id="t" aria-label="Terminal mockup"></pre></div>
+</div>
+<p id="cap"></p>
+<p class="note">Keys 1 to 9, 0, - and = also switch the first twelve views. On a phone the terminal scrolls sideways.</p>
+
+<h2>How it maps to PipeWire</h2>
+<div class="map">
+  <div class="row"><b>Simple on top</b><p>The main screen shows whole apps sent to a channel pair, and nothing PipeWire-specific. Pressing <b>i</b> shows every port, the wires as lines, and PipeWire's names. Both are the same setup, so nothing is lost by hiding the detail.</p></div>
+  <div class="row"><b>Mix</b><p>The plain name for a virtual device. Underneath it's a <code>support.null-audio-sink</code> node, made without <code>object.linger</code>.</p></div>
+  <div class="row"><b>Mix on or off</b><p>On means the app has made the mix's node, its links and any loopbacks. Off means it has removed them, so apps no longer see the mix, while the sources and pairs stay in your setup file with an <code>on = false</code> flag. That flag is why an off mix stays off next time. ● is on, ○ is off, and ▸ only marks the mix shown on the right. Several mixes can be on at once.</p></div>
+  <div class="row"><b>Sending an app to a pair</b><p>Turning on 3 4 for Spotify makes two links: its left port to channel 3 and its right port to channel 4. A second pair adds two more links, because one PipeWire output port can feed more than one input: PipeWire's latency docs show a port linked to two ports. Opening the app's row lets you link each side on its own. A mono mic sent to a pair is linked to both channels.</p></div>
+  <div class="row"><b>Reset everything</b><p>Removes the app's own nodes and links and deletes its setup file. Those are the only things it ever makes: it never writes PipeWire or WirePlumber config, never sets a default device, and never sets an app's output target. Available as <b>R</b> in the app, or <code>tsunagi --reset</code> if the app won't start.</p></div>
+  <div class="row"><b>Channel pairs</b><p>Channels are added and removed two at a time, like Loopback, and shown as 1 2, then 3 4. In PipeWire they're just more ports on the same node, so a pair is how the app groups them, not something PipeWire knows about.</p></div>
+  <div class="row"><b>Wire colours</b><p>In details, each wire takes the colour of the channel it goes to, the same colours as the channel numbers on the main screen. Where wires of different colours join, the joint is grey, so no wire borrows another's colour.</p></div>
+  <div class="row"><b>Listen on</b><p>The plain name for monitors: links from the mix's channels to a real output, so you can hear the mix.</p></div>
+  <div class="row"><b>Apps sent here</b><p>Loopback calls this Pass-Thru. It's for apps you point at the mix in their own sound settings, so their audio goes straight in. The app doesn't have to make any links for it.</p></div>
+  <div class="row"><b>Ready setups</b><p>"Apps for a stream", "Mic plus music for calls" and "Empty" only fill in sources, pairs, where you listen and whether apps see the mix as an output or a mic. Everything stays editable. What each one fills in is my own first pass.</p></div>
+  <div class="row"><b>Your setup</b><p>One file the app owns, such as <code>~/.config/tsunagi/setup.toml</code>. It saves as you go. Opening the app makes the mixes and links again; closing removes them. Nothing else on the system is written.</p></div>
+  <div class="row"><b>Source volume</b><p>PipeWire links carry no volume, so a per-source level would need a small loopback node between the source and the mix. That's my plan, not something I've tested.</p></div>
+</div>
+
+<h2>Keys</h2>
+<div class="keys" id="keys"></div>
+
+<h2>Still open</h2>
+<ul>
+  <li><b>Name:</b> Tsunagi patchbay. The command and config folder are <code>tsunagi</code>, and its PipeWire names start with <code>tsunagi.</code></li>
+  <li><b>Muting an app in your speakers:</b> this is the one change to something the app didn't make. A normal quit puts the app back on your speakers. My guess is that after a crash the session manager reconnects it on its own, but I haven't checked that.</li>
+  <li><b>Apps pointed at a mix:</b> if you picked a mix as the output in an app's own sound settings, my guess is WirePlumber remembers that choice and sends the app back to the mix the next time it exists. That memory belongs to WirePlumber, not this app, so a reset doesn't clear it. I haven't checked this.</li>
+  <li><b>Defaults:</b> the app should never make a mix your system default, since the session manager remembers defaults after the app is gone.</li>
+  <li><b>Mixes that apps see as a mic:</b> PipeWire's loopback module page has an example whose playback side sets <code>media.class = Audio/Source</code>, which makes a source that apps list as a microphone. So the plan is a mix (null sink) plus a loopback from its monitor to an <code>Audio/Source</code>. The man page confirms the setting; I haven't tested that Meet lists it. My guess is it will, since browsers list the microphones the system offers, but that's not checked.</li>
+  <li><b>Browser tabs:</b> per bug reports, Firefox makes a separate stream for each piece of media it plays, all with the same generic name, and Chromium makes one per tab, each just named "Chromium". So the app can't reliably show which tab is which. That's why the Meet example warns about running the call and the music in the same browser.</li>
+  <li><b>Mix level meters:</b> my plan is a small capture stream on each live mix's output side that only reads levels, and only while the app is open, the way volume apps show levels. I haven't checked how wiremix or pavucontrol do theirs or what it costs with several mixes on, so treat the meters as a design choice, not a tested one.</li>
+  <li><b>Firefox's normal route:</b> adding our link into a mix shouldn't touch the link WirePlumber made from Firefox to your headphones. One output feeding two inputs is confirmed in PipeWire's docs. That WirePlumber leaves its own link in place when another program adds one is my guess: its linking policy docs only describe where it sends a stream, and say nothing about links other programs make. A blog post reports qpwgraph links playing on two outputs at once, which fits, but I haven't tested it. Since Firefox makes a new stream for each thing it plays, the app would also have to add the extra link again each time a new Firefox stream shows up.</li>
+  <li><b>qpwgraph files:</b> a one-time import of <code>.qpwgraph</code> files into the setup file is cheap if you want it.</li>
+</ul>
+</main>
+
+<script>
+{
+let W=116;const H=29,U=1,R=2,D=4,L=8;
+let G,M,wid=0;
+const blank=w=>{W=w;G=[];M=[];for(let y=0;y<H;y++){G.push(Array.from({length:W},()=>({c:' ',k:'',b:''})));M.push(Array.from({length:W},()=>[]));}};
+const put=(x,y,s,k='')=>{[...s].forEach((ch,i)=>{const X=x+i;if(X>=0&&X<W&&y>=0&&y<H){G[y][X].c=ch;G[y][X].k=k;}});};
+const bg=(x,y,w,b)=>{for(let i=0;i<w;i++)if(x+i<W)G[y][x+i].b=b;};
+const box=(x,y,w,h,title)=>{
+  put(x,y,'┌'+'─'.repeat(w-2)+'┐','k');
+  for(let j=1;j<h-1;j++){put(x,y+j,'│','k');put(x+1,y+j,' '.repeat(w-2));put(x+w-1,y+j,'│','k');}
+  put(x,y+h-1,'└'+'─'.repeat(w-2)+'┘','k');
+  for(let j=0;j<h;j++)bg(x,y+j,w,'dlg');
+  if(title)put(x+2,y,' '+title+' ','t');
+};
+const add=(x,y,bits,net,k)=>M[y][x].push({bits,net,k});
+const step=(a,b,net,k)=>{
+  if(b[0]>a[0]){add(a[0],a[1],R,net,k);add(b[0],b[1],L,net,k);}
+  else if(b[0]<a[0]){add(a[0],a[1],L,net,k);add(b[0],b[1],R,net,k);}
+  else if(b[1]>a[1]){add(a[0],a[1],D,net,k);add(b[0],b[1],U,net,k);}
+  else if(b[1]<a[1]){add(a[0],a[1],U,net,k);add(b[0],b[1],D,net,k);}
+};
+const wire=(x1,y1,lane,x2,y2,k)=>{
+  const net='w'+(wid++);
+  add(x1,y1,L,net,k);add(x2,y2,R,net,k);
+  const pts=[];for(let x=x1;x<=lane;x++)pts.push([x,y1]);
+  const dy=y2>y1?1:-1;for(let y=y1+dy;y1!==y2&&y!==y2+dy;y+=dy)pts.push([lane,y]);
+  for(let x=lane+1;x<=x2;x++)pts.push([x,y2]);
+  for(let i=1;i<pts.length;i++)step(pts[i-1],pts[i],net,k);
+};
+const CH={5:'│',10:'─',6:'┌',12:'┐',3:'└',9:'┘',7:'├',13:'┤',14:'┬',11:'┴',15:'┼',2:'─',8:'─',1:'│',4:'│'};
+const resolve=()=>{for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+  const e=M[y][x];if(!e.length)continue;
+  const by={};e.forEach(q=>{(by[q.net]||(by[q.net]={bits:0,k:q.k})).bits|=q.bits;});
+  const ws=Object.values(by);
+  const v=ws.find(w=>w.bits===5),h=ws.find(w=>w.bits===10);
+  let m,k;
+  if(ws.every(w=>w.bits===5||w.bits===10)&&v&&h){m=5;k=v.k;}
+  else{m=ws.reduce((a,w)=>a|w.bits,0);const ks=[...new Set(ws.map(w=>w.k))];k=ks.length>1?'mix':ks[0];}
+  G[y][x].c=CH[m]||'─';G[y][x].k=k;
+}};
+
+/* sample data */
+const apps=st=>{
+  if(st.meet)return [
+  {name:'Shure MV7',meter:'▁▃▂▅▂',vol:'100%',k:'w2',note:'only goes into Meet Mic',pairs:[[1,2]],ports:[['mic','mono',[1,2]]]},
+  {name:'Firefox',meter:'▂▃▂▃▂',vol:' 30%',k:'w1',note:'not muted, still in your headphones',also:1,pairs:[[1,2]],ports:[['left','front left',[1]],['right','front right',[2]]]},
+  ];
+  const both=st.both;
+  return [
+  {name:'Apps sent here',k:'w0',pairs:[[1,2]],ports:[['left','front left',[1]],['right','front right',[2]]]},
+  {name:'Firefox',meter:'▂▄▆▅▃',vol:'100%',k:'w1',pairs:[[1,2]],ports:[['left','front left',[1]],['right','front right',[2]]]},
+  {name:'Shure MV7',meter:'▁▃▂▅▂',vol:' 85%',k:'w2',pairs:[[3,4]],ports:[['mic','mono',[3,4]]]},
+  {name:'Spotify',meter:'▃▅▄▆▄',vol:'100%',k:'w3',pairs:both?[[1,2],[3,4]]:[[1,2]],ports:[['left','front left',both?[1,3]:[1]],['right','front right',both?[2,4]:[2]]]},
+];};
+const CHN=[{n:1,lab:'left',k:'c1',lane:56,lane2:79},{n:2,lab:'right',k:'c2',lane:58,lane2:81},{n:3,lab:'left',k:'c3',lane:60,lane2:83},{n:4,lab:'right',k:'c4',lane:62,lane2:85}];
+const PAIRS=[[1,2],[3,4]];
+const MON=[
+  {name:'Headphones (DAC)',on:1,vol:' 70%',hears:'1 2 and 3 4',ports:[['front left',[1,3]],['front right',[2,4]]]},
+  {name:'Speakers',on:0,vol:' 40%',hears:'1 2',ports:[['front left',[1]],['front right',[2]]]},
+];
+const MIXES=[{n:'Stream Mix',on:1,m:'▃▆▅'},{n:'Podcast Mic',on:1,m:'▂▄▃'},{n:'Zoom Out',on:0}];
+const mixesOf=st=>st.meet?[...MIXES,{n:'Meet Mic',on:1,m:'▂▅▃'}]:MIXES;
+const chK=n=>CHN[n-1].k;
+
+const frame=(st)=>{
+  const right=' ● setup saved ─┐';
+  const nm=st.meet?'Meet Mic':'Stream Mix',top='┌─ Tsunagi patchbay ─ '+nm+' ';
+  put(0,0,top+'─'.repeat(W-top.length-right.length)+right,'d');
+  put(2,0,' Tsunagi patchbay ','t');put(21,0,' '+nm+' ','k');put(W-right.length+1,0,'● setup saved','o');
+  for(let y=1;y<H-1;y++){put(0,y,'│','d');put(W-1,y,'│','d');}
+  put(0,H-1,'└'+'─'.repeat(W-2)+'┘','d');
+  if(st.narrow){
+    put(0,2,'├'+'─'.repeat(W-2)+'┤','d');
+    put(0,25,'├'+'─'.repeat(W-2)+'┤','d');
+  }else{
+    put(0,2,'├'+'─'.repeat(21)+'┬'+'─'.repeat(W-24)+'┤','d');
+    for(let y=3;y<25;y++)put(22,y,'│','d');
+    put(0,25,'├'+'─'.repeat(21)+'┴'+'─'.repeat(W-24)+'┤','d');
+  }
+};
+const mixPanel=(st)=>{
+  put(2,1,'MIXES','h');
+  const sel=st.meet?3:0;
+  const cur=st.mixCur!=null?st.mixCur:sel;
+  mixesOf(st).forEach((x,i)=>{const y=3+i;
+    if(i===sel)put(2,y,'▸','t');
+    put(4,y,x.on?'●':'○',x.on?'o':'d');put(6,y,x.n,i===sel?'t':(x.on?'':'d'));
+    if(x.on)put(18,y,x.m,'o');
+    if(i===cur)bg(1,y,21,st.focus==='mix'?(st.mixK||'sel'):'cur');});
+  if(st.newRow)put(2,6,'  Podcast Mix','d');
+  put(2,7,'+ new mix  n','d');put(13,7,'n','k');
+  if(st.details){
+    const mm=st.meet;
+    put(2,10,mm?'── Meet Mic ──':'── Stream Mix ──','d');
+    put(2,11,'pipewire name','d');put(2,12,mm?'tsunagi.meet_mic':'tsunagi.stream_mix','o');
+    put(2,14,'apps see it as','d');put(2,15,mm?'a mic':'output and mic');
+    put(2,17,'channels','d');put(13,17,mm?'2':'4');
+    put(2,18,'rate','d');put(13,18,'48 kHz');
+    put(2,20,'i  hide details','d');put(2,20,'i','k');
+  }
+};
+const mixTabs=()=>{
+  let x=2;MIXES.forEach((m,i)=>{
+    if(i===0)put(x,1,'▸','t');
+    put(x+2,1,m.on?'●':'○',m.on?'o':'d');put(x+4,1,m.n,i===0?'t':(m.on?'':'d'));
+    if(m.on)put(x+5+m.n.length,1,m.m,'o');
+    const w=4+m.n.length+(m.on?4:0);if(i===0)bg(x-1,1,w+2,'cur');x+=w+3;});
+  put(x,1,'+ new  n','d');put(x+7,1,'n','k');
+};
+
+/* simple view: whole apps, channel pairs, outputs to listen on */
+const simpleBody=(st,Lc)=>{
+  const {top,hy,sx,sw,cx,mx,mw}=Lc,A=apps(st);
+  put(sx+1,hy,'SOURCES','h');put(cx,hy,'CHANNELS','h');put(mx+1,hy,'LISTEN ON','h');
+  const cnt={'1 2':0,'3 4':0};let y=top,rows=[];
+  A.forEach((a,i)=>{
+    const open=st.open===i;
+    put(sx,y,'[on]','o');put(sx+5,y,open?'▾':' ','k');put(sx+6,y,a.name,'t');
+    if(a.vol){if(Lc.meters){put(sx+17,y,a.meter,a.k);put(sx+23,y,a.vol);}else put(sx+17,y,a.vol);}
+    const ax=sx+sw-12;put(ax,y,'→',a.k);
+    a.pairs.forEach((pr,q)=>{const px=ax+2+q*6;if(q)put(px-2,y,'·','d');put(px,y,String(pr[0]),chK(pr[0]));put(px+2,y,String(pr[1]),chK(pr[1]));cnt[pr.join(' ')]++;});
+    rows.push(y);
+    if(st.meet&&a.note)put(sx+6,y+1,a.note,'d');
+    if(open){a.ports.forEach(([lab,,to],j)=>{const py=y+1+j;put(sx+8,py,lab,'d');put(ax,py,'→','d');to.forEach((n,q)=>put(ax+2+q*2,py,String(n),chK(n)));});y+=a.ports.length;}
+    y+=2;
+  });
+  put(sx+2,y,'+ add source  a','d');put(sx+16,y,'a','k');
+  const bw=mx-cx-1,nar=bw<16;
+  (st.meet?[[1,2]]:PAIRS).forEach((pr,i)=>{
+    const py=top+i*4,key=pr.join(' '),c=cnt[key];
+    put(cx,py,'┌'+'─'.repeat(bw-2)+'┐','d');put(cx+2,py,' '+pr[0]+' '+pr[1]+' ','t');put(cx+3,py,String(pr[0]),chK(pr[0]));put(cx+5,py,String(pr[1]),chK(pr[1]));
+    put(cx,py+1,'│','d');put(cx+bw-1,py+1,'│','d');put(cx+2,py+1,c+(nar?' in':(c===1?' source':' sources')),'d');
+    put(cx,py+2,'└'+'─'.repeat(bw-2)+'┘','d');
+  });
+  const ap=st.meet?top+4:top+8;put(cx,ap,nar?'+ pair  c':'+ add pair  c','d');put(cx+(nar?8:12),ap,'c','k');
+  if(st.meet){
+    put(mx+1,top,'nothing, so you don\'t','d');put(mx+1,top+1,'hear yourself','d');
+    put(mx+2,top+3,nar?'+ add output':'+ add an output','d');
+    put(sx+1,top+6,'YOU HEAR','h');put(sx+13,top+6,'Firefox and the call, in your headphones as usual');
+    put(sx+1,top+7,'MEET HEARS','h');put(sx+13,top+7,'your voice, with Firefox at 30% under it');
+    put(sx+13,top+8,'Your mic never goes to your headphones, so you don\'t hear yourself.','d');
+    put(sx+1,top+11,'⚠','k');put(sx+3,top+11,'Google Meet is open in Firefox too. The call\'s sound would go into this mix,','k');
+    put(sx+3,top+12,'and the people on the call would hear themselves.','k');
+    put(sx+3,top+14,'Play the music from Spotify or another browser instead. Firefox gives every','d');
+    put(sx+3,top+15,'stream it plays the same name, so the call can\'t be picked out reliably.','d');
+    return rows;
+  }
+  MON.forEach((m,i)=>{
+    const py=top+i*3;
+    put(mx,py,m.on?'[on]':'[off]',m.on?'o':'d');put(mx+6,py,m.name,m.on?'t':'d');put(mx+mw-4,py,m.vol,m.on?'':'d');
+    put(mx+6,py+1,'hears '+m.hears,'d');
+  });
+  put(mx+2,top+6,nar?'+ add output':'+ add an output','d');
+  return rows;
+};
+
+/* details view: ports, lines and PipeWire names */
+const linesBody=(st)=>{
+  const top=3,A=apps(st),SY=[0,4,8,11],PP=st.meet?[[1,2]]:PAIRS,CC=st.meet?CHN.slice(0,2):CHN;
+  put(24,1,'SOURCES','h');put(65,1,'CHANNELS','h');put(88,1,'LISTEN ON','h');
+  const cy=[top+2,top+3,top+7,top+8];
+  PP.forEach((pr,i)=>{const y=cy[i*2]-1;put(66,y,pr[0]+' '+pr[1],'t');});
+  CC.forEach((c,i)=>{put(65,cy[i],'●',c.k);put(67,cy[i],c.n+' '+c.lab,'d');put(67,cy[i],String(c.n),c.k);put(76,cy[i],'●',c.k);});
+  A.forEach((a,i)=>{
+    const y=top+SY[i];
+    put(23,y,'[on]','o');put(29,y,a.name,'t');
+    if(a.meter){put(40,y,a.meter,a.k);put(46,y,a.vol);}
+    a.ports.forEach(([,pw,to],j)=>{
+      const py=y+1+j;put(25,py,pw,'d');put(51,py,'●',a.k);
+      to.forEach(n=>wire(52,py,CHN[n-1].lane,64,cy[n-1],CHN[n-1].k));
+      if(st.meet&&a.also)wire(52,py,84,86,py,'t');
+    });
+  });
+  if(st.meet){
+    put(88,top,'nothing listens to','d');put(88,top+1,'Meet Mic','d');
+    put(88,top+4,'Headphones (DAC)','t');
+    [['front left'],['front right']].forEach(([lab],j)=>{put(87,top+5+j,'●','t');put(89,top+5+j,lab,'d');});
+    put(88,top+8,'Firefox\'s own output,','d');put(88,top+9,'set by WirePlumber,','d');put(88,top+10,'not by Tsunagi','d');
+    put(25,top+12,'pipewire names','h');
+    [['Meet Mic','tsunagi.meet_mic'],['as a mic','tsunagi.meet_mic.source'],['Firefox','Firefox'],['Shure MV7','alsa_input.usb-Shure_MV7']].forEach(([a,n],i)=>{put(25,top+13+i,a,'d');put(41,top+13+i,n,'o');});
+    put(25,top+18,'Each Firefox side has two wires: a coloured one into Meet Mic, made by Tsunagi,','d');
+    put(25,top+19,'and a white one to your headphones, which is Firefox\'s normal route.','d');
+    resolve();return;
+  }
+  put(25,top+15,'pipewire names','h');
+  [['Stream Mix','tsunagi.stream_mix'],['Firefox','Firefox'],['Shure MV7','alsa_input.usb-Shure_MV7'],['Spotify','spotify']].forEach(([a,n],i)=>{put(25,top+16+i,a,'d');put(41,top+16+i,n,'o');});
+  MON.forEach((m,i)=>{
+    const y=top+i*4;
+    put(88,y,m.on?'[on]':'[off]',m.on?'o':'d');put(94,y,m.name,m.on?'t':'d');put(110,y,m.vol,m.on?'':'d');
+    m.ports.forEach(([lab,to],j)=>{const py=y+1+j;put(87,py,'●',m.on?'t':'d');put(89,py,lab,'d');
+      to.forEach(n=>{const c=CHN[n-1];wire(77,cy[n-1],c.lane2,86,py,c.k+(m.on?'':' dim'));});});
+  });
+  resolve();
+};
+
+const footer=(st)=>{
+  put(2,26,st.status[0],'t');if(st.status[1])put(2+st.status[0].length+3,26,st.status[1],'d');
+  let x=2;st.keys.forEach(([k,v])=>{put(x,27,k,'k');put(x+k.length+1,27,v,'d');x+=k.length+v.length+4;});
+};
+
+const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const render=()=>{
+  let out='';
+  for(let y=0;y<H;y++){
+    let cur=null,buf='';
+    const flush=()=>{if(buf){const cl=(cur||'').trim();out+=cl?`<span class="${cl}">${esc(buf)}</span>`:esc(buf);}buf='';};
+    for(let x=0;x<W;x++){const c=G[y][x],cl=c.k+' '+c.b;if(cl!==cur){flush();cur=cl;}buf+=c.c;}
+    flush();out+='\n';
+  }
+  const t=document.getElementById('t');
+  t.innerHTML=out;
+  t.style.fontSize=`clamp(9px,calc((min(100vw,1240px) - 64px)/${W}/0.6),14px)`;
+  document.getElementById('size').textContent='terminal, '+W+' × '+H;
+};
+
+const WIDE={top:3,hy:1,sx:23,sw:40,cx:65,mx:83,mw:31,meters:1};
+const NARROW={top:5,hy:3,sx:2,sw:34,cx:38,mx:51,mw:27};
+const KEYS_SHORT=[['↑↓','move'],['1-9','pair on or off'],['⏎','open app'],['a','add'],['n','new mix'],['i','details'],['?','all keys'],['q','close']];
+const KEYS_NARROW=[['1-9','send'],['a','add'],['n','new'],['?','keys'],['q','close']];
+const HELP=[['↑↓ ←→','move'],['tab','next column'],['1-9','turn a pair on or off'],['x','take it off'],['⏎','open or close an app'],['a','add a source'],['c','add a channel pair'],['n','new mix'],['d','delete a mix'],['o','source on or off'],['space','mix on or off'],['m','mute'],['- +','volume'],['i','details on or off'],['?','this list'],['q','close Tsunagi'],['R','reset everything']];
+
+const draw=(st)=>{
+  blank(st.narrow?80:116);wid=0;frame(st);
+  if(st.narrow)mixTabs();else mixPanel(st);
+  const Lc=st.narrow?NARROW:WIDE;
+  if(st.details){linesBody(st);}
+  else{const rows=simpleBody(st,Lc);if(st.cursor!=null)bg(Lc.sx,rows[st.cursor],Lc.sw,st.cursorK||'sel');}
+  footer(st);
+  if(st.dialog)st.dialog();
+  render();
+};
+
+const STATES=[
+ {id:'open',label:'Opened',focus:'src',cursor:1,
+  status:['Your mixes are back: 2 on, Zoom Out off','closing removes them again'],keys:KEYS_SHORT,
+  cap:'<b>Opened.</b> The app read your setup and put your mixes back. In the list on the left, <b>●</b> means a mix is on and <b>○</b> means it\'s off; Zoom Out is off, so it isn\'t in PipeWire at all. The small meter beside a live mix shows sound going through it. <b>▸</b> marks the mix shown on the right. Each source is a whole app on one line, sent to a pair of channels like <b>→ 1 2</b>. No ports, PipeWire names or sample rates on this screen.'},
+ {id:'wire',label:'Send to two pairs',focus:'src',cursor:3,cursorK:'new',both:1,
+  status:['Spotify now goes to 1 2 and 3 4','press 3 again to take 3 4 off'],keys:KEYS_SHORT,
+  cap:'<b>Send to two pairs.</b> A number turns a pair on or off for the app under the cursor. Spotify was on 1 2, and pressing <b>3</b> adds 3 4, so it now plays into both, shown as <b>→ 1 2 · 3 4</b>. Pressing <b>1</b> next would take it off 1 2, which is how you move an app. A new source goes to 1 2 on its own, so most of the time you don\'t press anything.'},
+ {id:'split',label:'Open an app',focus:'src',cursor:1,open:1,
+  status:['Firefox opened','numbers now wire one side   ⏎ closes'],keys:KEYS_SHORT,
+  cap:'<b>Open an app.</b> Pressing <b>⏎</b> on Firefox opens its row and shows its left and right sides. A number there wires just that side, so you can send left and right to different channels. Pressing <b>⏎</b> again folds it back.'},
+ {id:'details',label:'Details',focus:'src',details:1,both:1,
+  status:['Details','i goes back to the simple view'],keys:KEYS_SHORT,
+  cap:'<b>Details.</b> Pressing <b>i</b> shows everything underneath: every port, the wires drawn as lines, and the names PipeWire uses. The same key hides it again. Nothing here is a different setting, it\'s the same mix shown in full. Spotify is on both pairs here, so each of its sides has two wires. Each wire takes the colour of the channel it goes to, and where wires of different colours join, the joint is drawn grey.'},
+ {id:'narrow',label:'Half-screen',focus:'src',cursor:1,narrow:1,
+  status:['2 mixes on, Zoom Out off','closing removes them'],keys:KEYS_NARROW,
+  cap:'<b>Half-screen.</b> In a terminal narrower than about 110 columns, the mix list folds into tabs across the top and the three columns keep their order. Each tab keeps its <b>●</b> or <b>○</b> and, when on, its meter. This fits an 80-column window or a tiled half screen. Details isn\'t offered at this size.'},
+ {id:'add',label:'Add a source',focus:'src',
+  status:['Add to Stream Mix','apps and devices playing now'],keys:[['↑↓','move'],['/','filter'],['space','tick'],['⏎','add'],['esc','close']],
+  dialog:()=>{
+    box(34,4,50,17,'Add to Stream Mix');
+    put(37,6,'APPS','h');
+    ['VLC media player','Discord','mpv'].forEach((n,i)=>put(37,7+i,(i===0?'▸ ':'  ')+n,i===0?'t':''));
+    bg(36,7,46,'sel');
+    put(37,11,'DEVICES','h');
+    [['Built-in mic','mic'],['USB DAC line in','line in'],['Podcast Mic','mix']].forEach(([n,c],i)=>{put(39,12+i,n);put(64,12+i,c,'d');});
+    put(37,16,'[x] mute it in my speakers while open');put(38,16,'x','k');
+    put(37,18,'It goes to 1 2. Press a number to move it.','d');
+  },
+  cap:'<b>Add a source.</b> Pressing <b>a</b> lists apps that are playing and audio devices. The new source goes to 1 2 on its own. The tick box is Loopback\'s "mute when capturing", worded so it\'s clear it only lasts while the app is open.'},
+ {id:'new',label:'New mix',focus:'mix',newRow:1,
+  status:['New mix','tab moves between fields'],keys:[['tab','next field'],['↑↓','pick'],['⏎','create'],['esc','cancel']],
+  dialog:()=>{
+    box(27,3,64,20,'New mix');
+    put(30,5,'Name','d');put(43,5,'[ Podcast Mix▏                       ]');bg(45,5,33,'sel');
+    put(30,7,'Start from','d');
+    put(30,8,'(•) Apps for a stream','t');put(31,8,'•','k');put(34,9,'apps you pick on 1 2, heard in your headphones','d');
+    put(30,11,'( ) Mic plus music for calls');put(34,12,'your mic with music under it; calls hear a mic','d');
+    put(30,14,'( ) Empty');put(34,15,'nothing added yet','d');
+    put(30,17,'You can change everything after. It goes away when','d');put(30,18,'you close Tsunagi and comes back next time.','d');
+    put(46,20,'[ Create ]','t');bg(46,20,10,'sel');put(62,20,'[ Cancel ]');
+  },
+  cap:'<b>New mix.</b> Pressing <b>n</b> offers a few ready setups. Each one only fills in sources, pairs and where you listen, so you can change any of it after. Channel count and whether apps see it as an output or a mic are in details, set for you by the choice here.'},
+ {id:'help',label:'All keys',focus:'src',cursor:1,
+  status:['All keys','any key closes'],keys:[['esc','close']],
+  dialog:()=>{
+    box(24,3,70,20,'Keys');
+    HELP.slice(0,9).forEach(([k,v],i)=>{put(27,5+i*2,k,'k');put(36,5+i*2,v);});
+    HELP.slice(9).forEach(([k,v],i)=>{put(62,5+i*2,k,'k');put(70,5+i*2,v);});
+  },
+  cap:'<b>All keys.</b> The bottom row only shows the few you need every time. Everything else is behind <b>?</b>.'},
+ {id:'quit',label:'Close',focus:'src',
+  status:['Close Tsunagi?','your setup stays saved'],keys:[['⏎','close'],['esc','stay']],
+  dialog:()=>{
+    box(32,6,54,12,'Close Tsunagi?');
+    put(35,8,'Closing removes your 2 live mixes and wires.','t');
+    put(35,9,'They\'ll be back next time you open this.','t');
+    put(35,11,'Apps you muted in your speakers play there');put(35,12,'again.');
+    put(46,15,'[ Close ]','t');bg(46,15,9,'sel');put(60,15,'[ Stay ]');
+  },
+  cap:'<b>Close.</b> Pressing <b>q</b> says in plain words what goes away. After closing, your sound setup is back to how it was before you opened the app. If the app crashes instead, PipeWire still removes the mixes and wires it made.'},
+ {id:'meet',label:'Mic for Google Meet',focus:'src',cursor:1,meet:1,
+  status:['Meet Mic: your mic with music under it','in Meet, pick Meet Mic as the microphone'],keys:KEYS_SHORT,
+  cap:'<b>Mic for Google Meet.</b> Made with the "Mic plus music for calls" setup. The mic and Firefox both go to 1 2, Firefox turned down to 30% so it sits under your voice, and apps see the mix as a microphone called Meet Mic. In Meet you pick Meet Mic as your microphone. Nothing is set to listen on, so you don\'t hear your own voice back. Firefox isn\'t muted in your speakers, so it keeps playing in your headphones as usual and also sends a copy into the mix; the <b>YOU HEAR</b> and <b>MEET HEARS</b> lines spell that out. The next view shows the wires. The warning is the catch with using a browser for the music: if Meet runs in that same browser, the call\'s sound gets mixed back in.'},
+ {id:'meetd',label:'Meet Mic details',focus:'src',meet:1,details:1,
+  status:['Meet Mic details','each Firefox side goes two places'],keys:KEYS_SHORT,
+  cap:'<b>Meet Mic details.</b> Pressing <b>i</b> on Meet Mic shows why you hear Firefox but not yourself. Each Firefox side has two wires. The white one is Firefox\'s normal route to your headphones, made by WirePlumber when Firefox started playing; Tsunagi leaves it alone because "mute it in my speakers" was left unticked. The coloured one is the extra link Tsunagi adds into Meet Mic. The mic\'s wires go only into Meet Mic, and nothing listens to Meet Mic, so your voice never reaches your headphones. The second PipeWire name is the loopback that makes apps list Meet Mic as a microphone.'},
+ {id:'mixoff',label:'Mix on or off',focus:'mix',mixCur:2,mixK:'new',
+  status:['Zoom Out is off','space turns it back on; it stays off next time too'],keys:[['↑↓','move'],['space','mix on or off'],['⏎','show this mix'],['tab','sources'],['?','all keys'],['q','close']],
+  cap:'<b>Mix on or off.</b> With the cursor in the mix list, <b>space</b> turns the mix under it on or off. Off removes the mix from PipeWire, so apps stop seeing it, but it stays saved with its sources and pairs, and it stays off the next time you open Tsunagi until you turn it on. Here Stream Mix and Podcast Mic are on, each with sound going through, and Zoom Out has just been turned off. <b>▸</b> still marks Stream Mix as the mix shown on the right; <b>⏎</b> would show Zoom Out instead. Space only does this in the mix list. On a source, <b>o</b> turns that source on or off, and in the add dialog space ticks an item, as before.'},
+ {id:'reset',label:'Reset everything',focus:'src',
+  status:['Reset everything?','this can\'t be undone'],keys:[['y','reset everything'],['esc','cancel']],
+  dialog:()=>{
+    box(29,4,60,18,'Reset everything?');
+    put(32,6,'This removes:');
+    put(34,7,'your 3 mixes and all their wires','t');
+    put(34,8,'your saved setup, so nothing comes back','t');
+    put(34,9,'next time you open Tsunagi','t');
+    put(32,11,'Apps you muted in your speakers play there again.');
+    put(32,13,'Not touched: your speakers, mics and other devices,','d');
+    put(32,14,'other apps\' settings, and PipeWire\'s own config.','d');
+    put(32,16,'Press y to reset, or esc to cancel.');put(38,16,'y','k');put(53,16,'esc','k');
+    put(44,19,'[ Reset everything ]');put(68,19,'[ Cancel ]','t');bg(68,19,10,'sel');
+  },
+  cap:'<b>Reset everything.</b> <b>R</b> (capital) is the full reset. It removes every mix and wire the app made and deletes its saved setup, so the next start is empty. Cancel is picked by default, and only <b>y</b> goes ahead. If the app won\'t even open, <code>tsunagi --reset</code> in a terminal does the same thing without the screen.'},
+];
+
+document.getElementById('tabs').innerHTML=STATES.map((s,i)=>`<button id="b-${s.id}" aria-pressed="false">${i+1} · ${esc(s.label)}</button>`).join('');
+const show=i=>{
+  draw(STATES[i]);
+  document.getElementById('cap').innerHTML=STATES[i].cap;
+  STATES.forEach((s,j)=>document.getElementById('b-'+s.id).setAttribute('aria-pressed',String(i===j)));
+};
+STATES.forEach((s,i)=>document.getElementById('b-'+s.id).addEventListener('click',()=>show(i)));
+document.addEventListener('keydown',e=>{const i='1234567890-='.indexOf(e.key);if(i>=0&&!e.ctrlKey&&!e.metaKey&&!e.altKey)show(i);});
+document.getElementById('keys').innerHTML=HELP.map(([k,v])=>`<div><kbd>${esc(k)}</kbd><span>${esc(v)}</span></div>`).join('');
+show(0);
+}
+</script>
+</body>
+</html>
