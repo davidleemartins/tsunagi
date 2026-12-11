@@ -1,0 +1,61 @@
+name: Release
+
+# Runs when a release is published on github.com (which also makes the tag),
+# or when a v* tag is pushed. Builds the Linux binary and attaches it.
+on:
+  release:
+    types: [published]
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install PipeWire headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpipewire-0.3-dev libspa-0.2-dev clang pkg-config
+
+      - name: Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        id: pkg
+        run: |
+          tag=${GITHUB_REF_NAME}
+          name=tsunagi-${tag}-linux-x86_64
+          mkdir -p "dist/$name"
+          cp target/release/tsunagi README.md LICENSE "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=${GITHUB_REF_NAME}
+          name=${{ steps.pkg.outputs.name }}
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$tag" "dist/$name.tar.gz" "dist/$name.tar.gz.sha256" \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" "dist/$name.tar.gz" "dist/$name.tar.gz.sha256" \
+              --repo "$GITHUB_REPOSITORY" --prerelease --title "Tsunagi patchbay $tag" \
+              --notes-file RELEASE_NOTES.md
+          fi

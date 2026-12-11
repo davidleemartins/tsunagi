@@ -88,7 +88,12 @@ fn main() -> ExitCode {
     let path = args.config.clone().unwrap_or_else(setup::default_path);
     let result = match args.mode {
         Mode::Reset => reset(&path),
-        Mode::Dump => dump(),
+        Mode::Dump => {
+            // Let `tsunagi --dump | head` end quietly instead of panicking.
+            // SAFETY: setting a signal to its default action, before any threads start.
+            unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+            dump()
+        }
         Mode::Headless => headless(&args, &path),
         Mode::Screen => tsunagi::ui::run(
             &path,
