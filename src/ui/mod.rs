@@ -359,6 +359,7 @@ impl App {
             }
             KeyCode::Char(' ') => self.toggle_mix(),
             KeyCode::Char('o') => self.toggle_on(),
+            KeyCode::Char('t') => self.toggle_tracks(),
             KeyCode::Char('m') => self.toggle_mute(),
             KeyCode::Char('-') | KeyCode::Char('_') => self.volume(-5),
             KeyCode::Char('+') | KeyCode::Char('=') => self.volume(5),
@@ -590,6 +591,27 @@ impl App {
                 "apps sent to it fall back to your sound settings",
             );
         }
+        self.changed();
+    }
+
+    fn toggle_tracks(&mut self) {
+        let Some(m) = self.current_mut() else { return };
+        m.separate_tracks = !m.separate_tracks;
+        let (name, on, pairs) = (m.name.clone(), m.separate_tracks, m.pairs);
+        let more = if pairs < 2 {
+            "it matters once the mix has 2 pairs or more"
+        } else if on {
+            "recording apps get each pair on its own tracks; calls hear all pairs mixed"
+        } else {
+            "calls hear only 1 2"
+        };
+        self.say(
+            format!(
+                "Separate tracks {} for {name}",
+                if on { "on" } else { "off" }
+            ),
+            more,
+        );
         self.changed();
     }
 

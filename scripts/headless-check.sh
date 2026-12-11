@@ -41,7 +41,7 @@ sleep 3
 grep -q 'tsunagi.stream_mix (Audio/Sink, 4 inputs)' "$work/dump.txt" && ok "output mix made" || bad "output mix made"
 grep -q 'tsunagi.call_mic (Audio/Source/Virtual' "$work/dump.txt" && ok "mic mix made" || bad "mic mix made"
 grep -q 'pw-play:output_FL -> tsunagi.stream_mix.src0.in:input_FL' "$work/dump.txt" && ok "Firefox wired in" || bad "Firefox wired in"
-grep -q 'tsunagi.stream_mix.src1.out:output_FL -> tsunagi.stream_mix:playback_RL' "$work/dump.txt" && ok "USB Mic on 3 4" || bad "USB Mic on 3 4"
+grep -q 'tsunagi.stream_mix.src1.out:output_FL -> tsunagi.stream_mix:playback_AUX2' "$work/dump.txt" && ok "USB Mic on 3 4" || bad "USB Mic on 3 4"
 grep -q 'tsunagi.stream_mix.listen0.out:output_FL -> headphones:playback_FL' "$work/dump.txt" && ok "heard on Headphones" || bad "heard on Headphones"
 grep -q 'speakers' "$work/dump.txt" && bad "Speakers is off but wired" || ok "Speakers off, not wired"
 grep -q 'late_night' "$work/dump.txt" && bad "Late Night is off but made" || ok "Late Night off, not made"

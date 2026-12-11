@@ -365,6 +365,19 @@ fn mix_details(c: &mut Canvas, app: &App, m: &Mix, mut y: i32, bottom: i32) {
     y += 1;
     line(c, &mut y, &format!("channels   {}", m.channels()), K::Plain);
     line(c, &mut y, &format!("volume     {}%", m.volume), K::Plain);
+    line(
+        c,
+        &mut y,
+        &format!(
+            "tracks     {}",
+            if m.separate_tracks {
+                "separate"
+            } else {
+                "1 2 only"
+            }
+        ),
+        K::Plain,
+    );
     let live = app.snap.graph.node_by_name(&m.node_name()).is_some();
     line(
         c,
@@ -378,6 +391,11 @@ fn mix_details(c: &mut Canvas, app: &App, m: &Mix, mut y: i32, bottom: i32) {
         },
         if live { K::On } else { K::Dim },
     );
+    y += 1;
+    if y <= bottom {
+        c.put(2, y, "t", K::Key);
+        c.put(5, y, "tracks", K::Dim);
+    }
     y += 1;
     if y <= bottom {
         c.put(2, y, "i", K::Key);
@@ -1158,6 +1176,7 @@ fn footer(c: &mut Canvas, app: &App, l: &Lay) {
             ("1-9", "pair on or off"),
             ("⏎", "open app"),
             ("a", "add"),
+            ("t", "separate tracks"),
             ("i", "simple view"),
             ("?", "all keys"),
             ("q", "close"),
@@ -1271,6 +1290,7 @@ fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
                 ("c", "add a channel pair"),
                 ("n", "new mix"),
                 ("d", "delete a mix"),
+                ("t", "separate tracks on or off"),
             ];
             let right = [
                 ("o", "source on or off"),
@@ -1282,6 +1302,7 @@ fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
                 ("?", "this list"),
                 ("q", "close Tsunagi"),
                 ("R", "reset everything"),
+                ("", ""),
             ];
             let w = 70;
             let h = left.len() as i32 * 2 + 3;

@@ -41,6 +41,16 @@ It also fits in a small terminal:
 These screenshots are from the real app, running on a test PipeWire with made-up devices.
 `scripts/screenshots.sh` takes them again.
 
+## Recording each pair on its own
+
+A mix with more than one pair can go into a recording app as separate tracks. Open the
+details (`i`) and press `t` to turn on separate tracks for that mix. An app that records 4, 6
+or 8 channels then gets `1 2` on tracks 1 and 2, `3 4` on tracks 3 and 4, and so on. A 5th
+pair doesn't come through this way.
+
+It's off by default, because with it on, anything that only takes stereo (a call, say) hears
+all the pairs mixed together. With it off, calls only hear `1 2`.
+
 ## Nothing sticks around
 
 This was the main thing I wanted.
@@ -116,6 +126,7 @@ rm -r ~/.config/tsunagi
 | `x` | take it off |
 | `n` `e` `d` | new mix, rename, delete |
 | `i` | details |
+| `t` | separate tracks on or off, for recording each pair on its own |
 | `R` | reset everything |
 | `?` | all the keys |
 | `q` | quit |

@@ -49,7 +49,19 @@ WirePlumber 0.4.17, with made-up devices. Nothing has run on real sound hardware
 - **Stage 4 (extras):** mic mixes, per-source volume and mute (loopbacks) and meters are done
   and tested headless. Google Meet and real mics are not tested.
 - **Stage 5 (releases):** README, `RELEASE_NOTES.md`, `.github/workflows/ci.yml` and
-  `release.yml` are in. No release has been published yet.
+  `release.yml` are in. v0.1.0 is out as a pre-release.
+- **Separate tracks (David picked a switch per mix):** `separate_tracks` on a mix, off by
+  default, `t` in the details view, saved only when on. Off: pairs past `1 2` are named
+  `AUX2`, `AUX3`…, so stereo apps (calls) hear only `1 2`, and a recorder only gets 3 4 and up
+  if it asks for AUX by name (`pw-record --channel-map AUX0,AUX1,AUX2,AUX3`). On: names follow
+  quad / 5.1 / 7.1 (`FL FR RL RR FC LFE SL SR`, then AUX), so 4, 6 and 8 channel recorders
+  get every pair, and stereo apps hear all pairs mixed down. Turning it on or off remakes
+  the mix node (like adding a pair does). Tested on the test PipeWire: `arecord -D
+  pipewire:NODE=tsunagi.<mix>` (ALSA, the way Audacity records on Linux) at 4, 6 and 8
+  channels put each pair on its own tracks in order. `pw-record` without a map works too,
+  but at 6 and 8 channels its file is in WAV order, so pairs 2 and 3 swap places.
+  `ffmpeg -f pulse` and `parec` pick their own 4 channel layouts and don't get clean
+  pairs either way.
 
 ### Tested in the cloud, and how
 
@@ -97,6 +109,9 @@ WirePlumber 0.4.17, with made-up devices. Nothing has run on real sound hardware
    `docs/PROMPT.md`) isn't built. It removes a link Tsunagi didn't make, and if Tsunagi
    crashes that link may not come back, which would break "nothing changes after quit".
    Ask David before building it.
+9. Separate tracks in Audacity itself (only arecord through pipewire-alsa was tried), and
+   what a call does with the 3rd pair when it's on (5.1 names it center and LFE; my guess is
+   some apps quiet or drop LFE).
 
 ## Build, run and test
 

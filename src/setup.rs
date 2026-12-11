@@ -33,6 +33,9 @@ fn yes() -> bool {
 fn one_pair() -> u8 {
     1
 }
+fn is_false(b: &bool) -> bool {
+    !*b
+}
 
 impl Default for Setup {
     fn default() -> Self {
@@ -67,6 +70,10 @@ pub struct Mix {
     pub pairs: u8,
     #[serde(default = "hundred")]
     pub volume: u8,
+    /// Give each pair its own track in apps that record 4, 6 or 8
+    /// channels. Calls and other stereo apps then hear all pairs mixed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub separate_tracks: bool,
     #[serde(default, rename = "source")]
     pub sources: Vec<Source>,
     #[serde(default, rename = "listen")]
@@ -285,6 +292,7 @@ impl Mix {
             on: true,
             pairs: 1,
             volume: 100,
+            separate_tracks: false,
             sources: vec![],
             listen: vec![],
         }
@@ -493,6 +501,18 @@ mod tests {
         assert_eq!(m.sources[0].volume, 100);
         assert_eq!(m.sources[0].by, MatchBy::App);
         assert!(m.sources[0].left.is_empty());
+        assert!(!m.separate_tracks);
+    }
+
+    #[test]
+    fn separate_tracks_saved_only_when_on() {
+        let mut s = sample();
+        assert!(!to_text(&s).contains("separate_tracks"));
+        s.mixes[0].separate_tracks = true;
+        let text = to_text(&s);
+        assert!(text.contains("separate_tracks = true"));
+        let back: Setup = toml::from_str(&text).unwrap();
+        assert!(back.mixes[0].separate_tracks);
     }
 
     #[test]

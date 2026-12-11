@@ -278,6 +278,7 @@ fn meter_format() -> Vec<u8> {
 struct MixObj {
     kind: MixKind,
     channels: u8,
+    separate_tracks: bool,
     _proxy: pw::node::Node,
     want: (f32, bool),
     knob: Option<(u32, Knob)>,
@@ -653,14 +654,16 @@ fn mark_ours(s: &mut St) {
     }
 }
 
-/// Channel names for a mix, in the usual order for that many channels
-/// (stereo, quad, 5.1, 7.1). Recording apps that ask for 4, 6 or 8
-/// channels get each one by name, so pairs 3 4 and up come through.
-/// Past 8 there's no usual layout, so the rest are AUX.
-fn positions(channels: u8) -> String {
+/// Channel names for a mix. Pairs past 1 2 are AUX, so calls and other
+/// stereo apps hear only 1 2. With separate tracks on, they follow the usual
+/// order for that many channels (quad, 5.1, 7.1), so apps that record 4, 6
+/// or 8 channels get every pair, and stereo apps hear them all mixed.
+/// Past 8 there's no usual layout, so the rest stay AUX.
+fn positions(channels: u8, separate_tracks: bool) -> String {
     const LAYOUT: [&str; 8] = ["FL", "FR", "RL", "RR", "FC", "LFE", "SL", "SR"];
+    let n = if separate_tracks { LAYOUT.len() } else { 2 };
     let v: Vec<String> = (0..channels as usize)
-        .map(|i| match LAYOUT.get(i) {
+        .map(|i| match LAYOUT.get(i).filter(|_| i < n) {
             Some(n) => n.to_string(),
             None => format!("AUX{i}"),
         })
@@ -686,10 +689,9 @@ fn reconcile(
     for mix in setup.mixes.iter().filter(|m| m.on) {
         let channels = mix.channels();
         let want = (crate::setup::volume_to_linear(mix.volume), false);
-        let same = s
-            .mixes
-            .get(&mix.id)
-            .is_some_and(|m| m.kind == mix.kind && m.channels == channels);
+        let same = s.mixes.get(&mix.id).is_some_and(|m| {
+            m.kind == mix.kind && m.channels == channels && m.separate_tracks == mix.separate_tracks
+        });
         if !same {
             s.mixes.remove(&mix.id);
             let class = match mix.kind {
@@ -701,7 +703,7 @@ fn reconcile(
                 "node.name" => mix.node_name(),
                 "node.description" => mix.name.clone(),
                 "media.class" => class,
-                "audio.position" => positions(channels),
+                "audio.position" => positions(channels, mix.separate_tracks),
                 "monitor.channel-volumes" => "true",
                 "tsunagi.made-by" => "tsunagi",
             };
@@ -712,6 +714,7 @@ fn reconcile(
                         MixObj {
                             kind: mix.kind,
                             channels,
+                            separate_tracks: mix.separate_tracks,
                             _proxy: proxy,
                             want,
                             knob: None,
@@ -1046,11 +1049,16 @@ mod tests {
 
     #[test]
     fn channel_positions() {
-        assert_eq!(positions(2), "[ FL FR ]");
-        assert_eq!(positions(4), "[ FL FR RL RR ]");
-        assert_eq!(positions(6), "[ FL FR RL RR FC LFE ]");
-        assert_eq!(positions(8), "[ FL FR RL RR FC LFE SL SR ]");
-        assert_eq!(positions(10), "[ FL FR RL RR FC LFE SL SR AUX8 AUX9 ]");
+        assert_eq!(positions(2, false), "[ FL FR ]");
+        assert_eq!(positions(4, false), "[ FL FR AUX2 AUX3 ]");
+        assert_eq!(positions(2, true), "[ FL FR ]");
+        assert_eq!(positions(4, true), "[ FL FR RL RR ]");
+        assert_eq!(positions(6, true), "[ FL FR RL RR FC LFE ]");
+        assert_eq!(positions(8, true), "[ FL FR RL RR FC LFE SL SR ]");
+        assert_eq!(
+            positions(10, true),
+            "[ FL FR RL RR FC LFE SL SR AUX8 AUX9 ]"
+        );
     }
 
     #[test]
