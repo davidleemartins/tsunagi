@@ -70,7 +70,13 @@ the mixes, it gets moved back to a real device.
 
 ## Install
 
-It's early, so for now you build it yourself. On Kubuntu or Ubuntu:
+The easiest way is the ready-made Linux binary from the
+[v0.1.0 release](https://github.com/davidleemartins/tsunagi/releases/tag/v0.1.0). It's an
+early pre-release. Download `tsunagi-v0.1.0-linux-x86_64.tar.gz`, unpack it and run
+`./tsunagi`. You need PipeWire running, and since it's built on Ubuntu 24.04 it may not run
+on anything older.
+
+Or build it yourself. On Kubuntu or Ubuntu:
 
 ```
 sudo apt install libpipewire-0.3-dev libspa-0.2-dev clang pkg-config
@@ -86,13 +92,10 @@ cargo build --release
 ./target/release/tsunagi
 ```
 
-There will also be a ready-made Linux binary on the
-[releases page](https://github.com/davidleemartins/tsunagi/releases) once I publish one.
-
-To remove it, close it, then:
+To remove it, close it, delete the `tsunagi` binary (or run `cargo uninstall tsunagi` if you
+built it with cargo), then:
 
 ```
-cargo uninstall tsunagi
 rm -r ~/.config/tsunagi
 ```
 
