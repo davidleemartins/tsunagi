@@ -244,10 +244,10 @@ fn read_props(pod: &Pod) -> Option<(Vec<f32>, Option<bool>)> {
             if let Value::ValueArray(ValueArray::Float(v)) = p.value {
                 vols = Some(v);
             }
-        } else if p.key == spa::sys::SPA_PROP_mute {
-            if let Value::Bool(b) = p.value {
-                mute = Some(b);
-            }
+        } else if p.key == spa::sys::SPA_PROP_mute
+            && let Value::Bool(b) = p.value
+        {
+            mute = Some(b);
         }
     }
     Some((vols?, mute))
@@ -414,48 +414,46 @@ fn run(
                         s.graph.links.insert(g.id, l);
                     }
                     ObjectType::Metadata => {
-                        if props.get("metadata.name") == Some("default") && s.metadata.is_none() {
-                            if let Some(reg) = reg_w.upgrade() {
-                                if let Ok(md) = reg.bind::<pw::metadata::Metadata, _>(g) {
-                                    let st_m = st_g.clone();
-                                    let l = md
-                                        .add_listener_local()
-                                        .property(move |subject, key, _type, value| {
-                                            if subject != 0 {
-                                                return 0;
-                                            }
-                                            let name = value.and_then(json_name);
-                                            let Ok(mut s) = st_m.try_borrow_mut() else {
-                                                return 0;
-                                            };
-                                            match key {
-                                                Some("default.audio.sink") => {
-                                                    s.graph.default_sink = name
-                                                }
-                                                Some("default.audio.source") => {
-                                                    s.graph.default_source = name
-                                                }
-                                                Some("default.configured.audio.sink") => {
-                                                    s.graph.configured_sink = name
-                                                }
-                                                Some("default.configured.audio.source") => {
-                                                    s.graph.configured_source = name
-                                                }
-                                                None => {
-                                                    s.graph.default_sink = None;
-                                                    s.graph.default_source = None;
-                                                    s.graph.configured_sink = None;
-                                                    s.graph.configured_source = None;
-                                                }
-                                                _ => return 0,
-                                            }
-                                            s.changed = true;
-                                            0
-                                        })
-                                        .register();
-                                    s.metadata = Some((md, l));
-                                }
-                            }
+                        if props.get("metadata.name") == Some("default")
+                            && s.metadata.is_none()
+                            && let Some(reg) = reg_w.upgrade()
+                            && let Ok(md) = reg.bind::<pw::metadata::Metadata, _>(g)
+                        {
+                            let st_m = st_g.clone();
+                            let l = md
+                                .add_listener_local()
+                                .property(move |subject, key, _type, value| {
+                                    if subject != 0 {
+                                        return 0;
+                                    }
+                                    let name = value.and_then(json_name);
+                                    let Ok(mut s) = st_m.try_borrow_mut() else {
+                                        return 0;
+                                    };
+                                    match key {
+                                        Some("default.audio.sink") => s.graph.default_sink = name,
+                                        Some("default.audio.source") => {
+                                            s.graph.default_source = name
+                                        }
+                                        Some("default.configured.audio.sink") => {
+                                            s.graph.configured_sink = name
+                                        }
+                                        Some("default.configured.audio.source") => {
+                                            s.graph.configured_source = name
+                                        }
+                                        None => {
+                                            s.graph.default_sink = None;
+                                            s.graph.default_source = None;
+                                            s.graph.configured_sink = None;
+                                            s.graph.configured_source = None;
+                                        }
+                                        _ => return 0,
+                                    }
+                                    s.changed = true;
+                                    0
+                                })
+                                .register();
+                            s.metadata = Some((md, l));
                         }
                         return;
                     }
@@ -547,7 +545,9 @@ fn run(
                     if let Some(ml) = ml.upgrade() {
                         ml.quit();
                     }
-                } else if id == pw::core::PW_ID_CORE {
+                } else if id == pw::core::PW_ID_CORE && res != -libc::ENOENT {
+                    // ENOENT is "unknown resource": we let go of something
+                    // PipeWire had already removed, which is harmless.
                     let _ = ev_e.send(Event::Problem(format!("PipeWire: {msg}")));
                 }
             })

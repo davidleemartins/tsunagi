@@ -188,12 +188,13 @@ impl Graph {
         let mut seen = BTreeSet::new();
         let mut out = vec![];
         for l in self.links.values() {
-            if l.in_node == m.id && self.is_foreign(l, ours) && seen.insert(l.out_node) {
-                if let Some(n) = self.nodes.get(&l.out_node) {
-                    if !n.ours {
-                        out.push(n);
-                    }
-                }
+            if l.in_node == m.id
+                && self.is_foreign(l, ours)
+                && seen.insert(l.out_node)
+                && let Some(n) = self.nodes.get(&l.out_node)
+                && !n.ours
+            {
+                out.push(n);
             }
         }
         out
@@ -331,15 +332,15 @@ pub fn plan(setup: &Setup, g: &Graph, ours: &BTreeSet<(u32, u32)>, wait_for_rout
                 }
                 for port in g.sound_outputs(node) {
                     let side = g.port_side(node, port);
-                    if matches!(side, Side::Left | Side::Both) {
-                        if let Some(t) = lin_l {
-                            p.links.insert((port.id, t));
-                        }
+                    if matches!(side, Side::Left | Side::Both)
+                        && let Some(t) = lin_l
+                    {
+                        p.links.insert((port.id, t));
                     }
-                    if matches!(side, Side::Right | Side::Both) {
-                        if let Some(t) = lin_r {
-                            p.links.insert((port.id, t));
-                        }
+                    if matches!(side, Side::Right | Side::Both)
+                        && let Some(t) = lin_r
+                    {
+                        p.links.insert((port.id, t));
                     }
                 }
             }
