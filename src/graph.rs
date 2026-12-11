@@ -507,7 +507,7 @@ mod tests {
         /// A mix with `channels` inputs and monitors.
         fn mix(&mut self, name: &str, channels: u32) -> (Vec<u32>, Vec<u32>) {
             let n = self.node(name, "", "Audio/Sink", true);
-            let names = ["FL", "FR", "AUX2", "AUX3", "AUX4", "AUX5"];
+            let names = ["FL", "FR", "RL", "RR", "FC", "LFE"];
             let ins = (0..channels)
                 .map(|i| self.port(n, Dir::In, names[i as usize], i, false))
                 .collect();

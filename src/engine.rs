@@ -653,11 +653,18 @@ fn mark_ours(s: &mut St) {
     }
 }
 
+/// Channel names for a mix, in the usual order for that many channels
+/// (stereo, quad, 5.1, 7.1). Recording apps that ask for 4, 6 or 8
+/// channels get each one by name, so pairs 3 4 and up come through.
+/// Past 8 there's no usual layout, so the rest are AUX.
 fn positions(channels: u8) -> String {
-    let mut v = vec!["FL".to_string(), "FR".to_string()];
-    for i in 2..channels {
-        v.push(format!("AUX{i}"));
-    }
+    const LAYOUT: [&str; 8] = ["FL", "FR", "RL", "RR", "FC", "LFE", "SL", "SR"];
+    let v: Vec<String> = (0..channels as usize)
+        .map(|i| match LAYOUT.get(i) {
+            Some(n) => n.to_string(),
+            None => format!("AUX{i}"),
+        })
+        .collect();
     format!("[ {} ]", v.join(" "))
 }
 
@@ -1040,7 +1047,10 @@ mod tests {
     #[test]
     fn channel_positions() {
         assert_eq!(positions(2), "[ FL FR ]");
-        assert_eq!(positions(4), "[ FL FR AUX2 AUX3 ]");
+        assert_eq!(positions(4), "[ FL FR RL RR ]");
+        assert_eq!(positions(6), "[ FL FR RL RR FC LFE ]");
+        assert_eq!(positions(8), "[ FL FR RL RR FC LFE SL SR ]");
+        assert_eq!(positions(10), "[ FL FR RL RR FC LFE SL SR AUX8 AUX9 ]");
     }
 
     #[test]
