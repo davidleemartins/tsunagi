@@ -45,7 +45,7 @@ So the app needs no cleanup code for the graph. PipeWire does it when the app's 
 - **Tsunagi killed:** its links went away, and the headphone route stayed. Tested.
 - One output port feeding two inputs is a normal PipeWire feature. The [latency docs](https://docs.pipewire.org/page_latency.html) use it as an example. Docs.
 
-**WirePlumber 0.5 (Arch):** guess. The [0.5 linking policy docs](https://pipewire.pages.freedesktop.org/wireplumber/policies/linking.html) only describe the default target, `target.object` and `node.dont-reconnect`, and say nothing about leaving other clients' links alone. The 0.5 linking code was rewritten, so the "Tsunagi links first" order is the one most worth re-checking on David's machine. If it ever skips the normal route there, `--wait-for-route` is the fallback, and it costs nothing noticeable.
+**WirePlumber 0.5 (the laptop runs 0.5.13):** guess. The [0.5 linking policy docs](https://pipewire.pages.freedesktop.org/wireplumber/policies/linking.html) only describe the default target, `target.object` and `node.dont-reconnect`, and say nothing about leaving other clients' links alone. The 0.5 linking code was rewritten, so the "Tsunagi links first" order is the one most worth re-checking on David's machine. If it ever skips the normal route there, `--wait-for-route` is the fallback, and it costs nothing noticeable.
 
 A bug I found in my own spike while doing this: it matched channels too early and once linked Firefox's left channel into both sides of the mix. That's fixed. Lesson for the app: match channels by name (FL to FL), and send mono to both sides only when the port really says MONO.
 
@@ -117,7 +117,7 @@ All tested (release build, % of one core over 10 seconds, on a 2.3 GHz Xeon clou
 
 - Real sound through real headphones, and whether anything clicks or drops out when Tsunagi links or unlinks during playback.
 - A real mic into the Meet mix, and the real Google Meet in a real browser: does Meet list "meet", does it get both mic and browser audio, and does its noise suppression cut the browser audio?
-- Everything on WirePlumber 0.5 (Arch). The parts most likely to differ: the "Tsunagi links first" order in test 2, volume memory for mixes in test 7, and playing into a virtual source.
+- Everything on WirePlumber 0.5 (the laptop runs 0.5.13). The parts most likely to differ: the "Tsunagi links first" order in test 2, volume memory for mixes in test 7, and playing into a virtual source.
 - Real browser stream names (Firefox, Chrome, an Electron app) for test 5.
 - Bluetooth headphones, which I turned off here because this box has no Bluetooth.
 

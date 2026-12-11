@@ -11,7 +11,7 @@ Read `CLAUDE.md` first if it exists. It says where the work stands.
 
 ## Reference files
 
-These are in `docs/` in the repo. In the cloud, copy them in from `/mnt/project-files/patchbay-tui/` (mockup.html, spike-results.md, research-notes.md, and this file as PROMPT.md) as the first commit, and copy the spike program into `spike/` for reference:
+These are in `docs/` in the repo. In the cloud, copy them in from the shared project folder (mockup.html, spike-results.md, research-notes.md, and this file as PROMPT.md) as the first commit, and copy the spike program into `spike/` for reference:
 
 - `docs/mockup.html`: the HTML mockup of every screen. Open it and match it. It's the spec for layout, wording and keys.
 - `docs/spike-results.md`: results from a throwaway test program run on Ubuntu 24.04, PipeWire 1.0.5, WirePlumber 0.4.17 with no sound card. Read it before writing any PipeWire code. Each finding is marked Tested, Docs or Guess.
