@@ -1,0 +1,140 @@
+# Tsunagi patchbay: notes for Claude
+
+A PipeWire audio patch bay for the terminal (Rust, ratatui, `pipewire` crate 0.10). The full
+brief is `docs/PROMPT.md`. Read it before changing anything big. The look is
+`docs/mockup.html`; the test program and what it found are in `spike/` and
+`docs/spike-results.md`.
+
+The repo owner is David. Refer to him only as "David". Keep personal details out of the repo
+(no full name, email, hostname, username, home paths or hardware). Repo text (README,
+release notes, descriptions) is written in his voice: plain, short, human.
+
+## The rules (David's decisions, don't change them without asking)
+
+- Restore on launch from Tsunagi's own save file.
+- Nothing in the audio setup changes after quit: no `object.linger`, mixes and wires go away
+  when the app closes (and on `kill -9`, because PipeWire drops a dead client's objects).
+- No background process, daemon, tray, systemd unit or autostart.
+- No PipeWire or WirePlumber config files or drop-ins.
+- Never set the default device or an app's output target. The one exception: reset moves a
+  default that points at a `tsunagi.*` node back to a real device.
+- The only file is `~/.config/tsunagi/setup.toml`, saved as you go, written atomically.
+- Simple main screen; the details view (`i`) holds the rest.
+- Channels in pairs (`1 2`, `3 4`).
+- Full reset: `R` in the app (Cancel is the default, only `y` goes ahead) and
+  `tsunagi --reset`.
+- Plain words everywhere. Command `tsunagi`, PipeWire names `tsunagi.<mix>`.
+- License GPL-3.0-or-later (David added `LICENSE`; keep it). Don't copy eqtui (GPL-2.0-only).
+  wiremix (MIT/Apache) may be reused with its notices.
+
+## WirePlumber memory, in short
+
+- WirePlumber 0.4.17 saves each `tsunagi.*` mix's volume by name and puts it back, even with
+  `state.restore-props=false`. Tsunagi sets every volume itself right after making a node,
+  so its own values win (tested on 0.4.17). Not checked on 0.5.
+- If the user picks a mix as their default output, WirePlumber remembers that. Reset checks
+  `default.configured.audio.sink` / `.source` and moves a `tsunagi.*` one back.
+
+## Where the work stands
+
+All of this was built and tested in the cloud on Ubuntu 24.04, PipeWire 1.0.5 and
+WirePlumber 0.4.17, with made-up devices. Nothing has run on real sound hardware yet.
+
+- **Stage 1 (laptop checks):** not done. It can only run on David's laptop.
+- **Stage 2 (engine):** done. `src/setup.rs` (save file, matching), `src/graph.rs` (what's
+  in PipeWire, link planning), `src/engine.rs` (PipeWire thread, mixes, loopbacks, meters,
+  links, reset).
+- **Stage 3 (screen):** done. `src/ui/mod.rs` (state and keys), `src/ui/draw.rs` (layout,
+  details view, dialogs), `src/ui/canvas.rs` (character grid, wire crossings).
+- **Stage 4 (extras):** mic mixes, per-source volume and mute (loopbacks) and meters are done
+  and tested headless. Google Meet and real mics are not tested.
+- **Stage 5 (releases):** README, `RELEASE_NOTES.md`, `.github/workflows/ci.yml` and
+  `release.yml` are in. No release has been published yet.
+
+### Tested in the cloud, and how
+
+- `cargo test`: unit tests for the setup file, matching, link planning, and the screen
+  drawing at wide, narrow and tiny sizes (32 tests).
+- `scripts/headless-check.sh` (also runs in CI): starts a throwaway PipeWire with
+  `scripts/pw-headless.sh`, plays a fake Firefox, runs `tsunagi --headless` with
+  `docs/demo/setup.toml`, and checks: both mixes made, Firefox and the USB Mic wired to the
+  right channels, the listen output wired to Headphones, mixes and outputs that are off are
+  left out, the meter moves, nothing is left after a normal stop or after `kill -9`, and the
+  default output is untouched.
+- By hand, the real app in tmux against the test PipeWire: number keys and per-side
+  routing (saved and wired), volume, mute, on/off, details view, new mix from each ready
+  setup, add source dialog, delete, rename, mix on/off, close dialog (0 nodes left), the mic
+  mix warning when an app also records, reset (`R` and `--reset`, file deleted, a default
+  pointing at a mix moved back), the 80×24 layout, and closing the terminal window (the app
+  exits and cleans up).
+- Earlier engine checks: exact meter levels, volumes, a mic mix recorded with `pw-record`,
+  SIGINT cleanup, the save file reloaded while running, WirePlumber volume memory,
+  `--wait-for-route`.
+
+### Not tested (check these on the laptop)
+
+1. Stage 1 in `docs/PROMPT.md`, on David's WirePlumber 0.5.13. Write the answers to
+   `docs/laptop-checks.md`, marked Tested or Guess:
+   - Tsunagi open first, then Firefox starts: does Firefox still get its normal route, and
+     does it also land in the mix? If its normal route breaks, try `tsunagi
+     --wait-for-route`.
+   - Mixes and wires gone on quit and on `kill -9` (`pw-dump | grep tsunagi` before and
+     after).
+   - Does `state.restore-props=false` stop volume restore for a mix on 0.5?
+   - Does a mic mix show up in `pactl list sources`, and in Firefox's and Chrome's mic lists?
+2. `node.autoconnect=false` on the loopback nodes under WirePlumber 0.5 (guess: works, as on
+   0.4).
+3. Real sound: does audio actually come out of the headphones through a mix, with no
+   crackle? Is the CPU use reasonable with several mixes and meters?
+4. Google Meet with a mic mix: is the mix listed as a mic, does it hear the mic and Firefox,
+   and does its noise suppression cut the music?
+5. Whether the helper streams (meters, loopbacks) show up in Plasma's sound settings app list
+   and look confusing. Guess: they do. If so, consider hiding them.
+6. What Firefox's streams are called on Kubuntu (matching uses `application.name`, then
+   `node.name`/`media.name`).
+7. Two mixes that include each other make a feedback loop. Nothing stops that yet.
+8. "Mute it in my speakers" (the tick box in the mockup's add source dialog, see
+   `docs/PROMPT.md`) isn't built. It removes a link Tsunagi didn't make, and if Tsunagi
+   crashes that link may not come back, which would break "nothing changes after quit".
+   Ask David before building it.
+
+## Build, run and test
+
+On Kubuntu 26.04 / Ubuntu:
+
+```
+sudo apt install libpipewire-0.3-dev libspa-0.2-dev clang pkg-config
+cargo build --release
+./target/release/tsunagi              # the screen
+./target/release/tsunagi --help       # --reset, --dump, --headless, --config, --for
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+```
+
+Ask David before installing packages on his laptop. Use `--config /tmp/some.toml` while
+testing so his real setup file is left alone.
+
+Headless check (needs `pipewire pipewire-bin pipewire-pulse wireplumber dbus python3`; on
+a desktop it runs its own PipeWire in a temp folder and doesn't touch the real one):
+
+```
+scripts/headless-check.sh
+```
+
+Screenshots for the README come from the real app: `scripts/screenshots.sh` (needs tmux and
+DejaVu Sans Mono too). It writes PNGs to `/tmp/shots`; copy the ones you want to
+`docs/images/`. `cargo test --lib look -- --nocapture --ignored` prints the screen as text.
+
+## Releases
+
+Pushing tags is refused from the cloud. To publish a release, David:
+
+1. Updates the version in `Cargo.toml` (and runs `cargo build` so `Cargo.lock` follows) and
+   `RELEASE_NOTES.md`, in his voice, and merges to `main`.
+2. On github.com: Releases → Draft a new release → new tag `v0.1.0` on `main` → title
+   `Tsunagi patchbay v0.1.0` → paste `RELEASE_NOTES.md` → tick "Set as a pre-release" while
+   it's early → Publish.
+3. `.github/workflows/release.yml` then builds `tsunagi-v0.1.0-linux-x86_64.tar.gz` (binary,
+   README, LICENSE) and a `.sha256`, and attaches them.
+
+On the laptop, `git tag v0.1.0 && git push origin v0.1.0` does the same (the workflow makes
+the release from `RELEASE_NOTES.md` if there isn't one).

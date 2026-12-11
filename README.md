@@ -86,8 +86,15 @@ cargo build --release
 ./target/release/tsunagi
 ```
 
-To remove it, run `tsunagi --reset` first if you want your save file gone, then
-`cargo uninstall tsunagi`.
+There will also be a ready-made Linux binary on the
+[releases page](https://github.com/davidleemartins/tsunagi/releases) once I publish one.
+
+To remove it, close it, then:
+
+```
+cargo uninstall tsunagi
+rm -r ~/.config/tsunagi
+```
 
 ## Keys
 
