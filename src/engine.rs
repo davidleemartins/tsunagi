@@ -8,8 +8,9 @@
 //! Nothing is made with `object.linger`, so when Tsunagi quits (or crashes)
 //! PipeWire removes everything it made.
 
-use crate::graph::{self, Dir, Graph, Link, Node, Port};
-use crate::setup::{MixKind, NODE_PREFIX, Setup};
+use crate::changes;
+use crate::graph::{Dir, Graph, Link, Node, Port};
+use crate::setup::{NODE_PREFIX, Setup};
 use pipewire as pw;
 use pw::{properties::properties, spa, types::ObjectType};
 use spa::pod::{Pod, Value, ValueArray};
@@ -143,7 +144,7 @@ struct Knob {
 
 /// Left and right volume (linear) and mute. Channels take turns: odd
 /// channels get the left volume, even ones the right.
-type Want = ([f32; 2], bool);
+use crate::changes::Want;
 
 fn channel_volumes(v: [f32; 2], channels: usize) -> Vec<f32> {
     (0..channels).map(|i| v[i % 2]).collect()
@@ -287,17 +288,13 @@ fn meter_format() -> Vec<u8> {
 }
 
 struct MixObj {
-    kind: MixKind,
-    channels: u8,
-    separate_tracks: bool,
+    shape: changes::MixShape,
     _proxy: pw::node::Node,
-    want: Want,
     knob: Option<(u32, Knob)>,
 }
 
 struct LoopObj {
     module: *mut pw::sys::pw_impl_module,
-    want: Want,
     knob: Option<(u32, Knob)>,
 }
 
@@ -665,23 +662,24 @@ fn mark_ours(s: &mut St) {
     }
 }
 
-/// Channel names for a mix. Pairs past 1 2 are AUX, so calls and other
-/// stereo apps hear only 1 2. With separate tracks on, they follow the usual
-/// order for that many channels (quad, 5.1, 7.1), so apps that record 4, 6
-/// or 8 channels get every pair, and stereo apps hear them all mixed.
-/// Past 8 there's no usual layout, so the rest stay AUX.
-fn positions(channels: u8, separate_tracks: bool) -> String {
-    const LAYOUT: [&str; 8] = ["FL", "FR", "RL", "RR", "FC", "LFE", "SL", "SR"];
-    let n = if separate_tracks { LAYOUT.len() } else { 2 };
-    let v: Vec<String> = (0..channels as usize)
-        .map(|i| match LAYOUT.get(i).filter(|_| i < n) {
-            Some(n) => n.to_string(),
-            None => format!("AUX{i}"),
-        })
-        .collect();
-    format!("[ {} ]", v.join(" "))
+/// What the engine holds right now, for working out what to change.
+fn have(s: &St) -> changes::Have {
+    changes::Have {
+        mixes: s.mixes.iter().map(|(k, m)| (k.clone(), m.shape)).collect(),
+        loops: s.loops.keys().cloned().collect(),
+        meters: s.meters.keys().cloned().collect(),
+        links: s.links.keys().copied().collect(),
+        failed: s
+            .failed
+            .iter()
+            .filter(|(_, t)| t.elapsed() < Duration::from_secs(3))
+            .map(|(k, _)| *k)
+            .collect(),
+    }
 }
 
+/// Makes PipeWire match the setup: works out the changes (see
+/// `changes.rs`), then makes and drops nodes, loopbacks, meters and links.
 fn reconcile(
     s: &mut St,
     core: &pw::core::CoreRc,
@@ -690,180 +688,108 @@ fn reconcile(
     ev: &mpsc::Sender<Event>,
 ) {
     mark_ours(s);
-    let ours: BTreeSet<(u32, u32)> = s.links.keys().copied().collect();
-    let plan = graph::plan(&s.setup, &s.graph, &ours, s.opts.wait_for_route);
+    let c = changes::changes(&s.setup, &s.graph, &have(s), s.opts.wait_for_route);
 
     // Mixes.
-    let wanted: HashSet<&String> = plan.mixes.iter().collect();
-    s.mixes.retain(|id, _| wanted.contains(id));
-    let setup = s.setup.clone();
-    for mix in setup.mixes.iter().filter(|m| m.on) {
-        let channels = mix.channels();
-        let v = crate::setup::volume_to_linear(mix.volume);
-        let want = ([v, v], false);
-        let same = s.mixes.get(&mix.id).is_some_and(|m| {
-            m.kind == mix.kind && m.channels == channels && m.separate_tracks == mix.separate_tracks
-        });
-        if !same {
-            s.mixes.remove(&mix.id);
-            let class = match mix.kind {
-                MixKind::Output => "Audio/Sink",
-                MixKind::Mic => "Audio/Source/Virtual",
-            };
-            let props = properties! {
-                "factory.name" => "support.null-audio-sink",
-                "node.name" => mix.node_name(),
-                "node.description" => mix.name.clone(),
-                "media.class" => class,
-                "audio.position" => positions(channels, mix.separate_tracks),
-                "monitor.channel-volumes" => "true",
-                "tsunagi.made-by" => "tsunagi",
-            };
-            match core.create_object::<pw::node::Node>("adapter", &props) {
-                Ok(proxy) => {
-                    s.mixes.insert(
-                        mix.id.clone(),
-                        MixObj {
-                            kind: mix.kind,
-                            channels,
-                            separate_tracks: mix.separate_tracks,
-                            _proxy: proxy,
-                            want,
-                            knob: None,
-                        },
-                    );
-                }
-                Err(e) => {
-                    let _ = ev.send(Event::Problem(format!(
-                        "couldn't make the mix {}: {e}",
-                        mix.name
-                    )));
-                }
+    for id in &c.drop_mixes {
+        s.mixes.remove(id);
+    }
+    for m in &c.make_mixes {
+        let props = properties! {
+            "factory.name" => "support.null-audio-sink",
+            "node.name" => m.node_name.clone(),
+            "node.description" => m.description.clone(),
+            "media.class" => m.media_class,
+            "audio.position" => m.positions.clone(),
+            "monitor.channel-volumes" => "true",
+            "tsunagi.made-by" => "tsunagi",
+        };
+        match core.create_object::<pw::node::Node>("adapter", &props) {
+            Ok(proxy) => {
+                s.mixes.insert(
+                    m.id.clone(),
+                    MixObj {
+                        shape: m.shape,
+                        _proxy: proxy,
+                        knob: None,
+                    },
+                );
             }
-        }
-        let node_id = s
-            .graph
-            .node_by_name(&mix.node_name())
-            .filter(|n| n.ours)
-            .map(|n| n.id);
-        if let Some(m) = s.mixes.get_mut(&mix.id) {
-            m.want = want;
-            match (&m.knob, node_id) {
-                (Some((id, k)), Some(nid)) if *id == nid => k.set(want),
-                (_, Some(nid)) => {
-                    if let Some(g) = s.graph.nodes.get(&nid).cloned() {
-                        m.knob = bind_node(reg, &g)
-                            .map(|node| (nid, Knob::new(node, channels as usize, want)));
-                    }
-                }
-                _ => {}
+            Err(e) => {
+                let _ = ev.send(Event::Problem(format!(
+                    "couldn't make the mix {}: {e}",
+                    m.description
+                )));
             }
         }
     }
+    for v in &c.mix_volumes {
+        let node = s
+            .graph
+            .node_by_name(&v.node_name)
+            .filter(|n| n.ours)
+            .cloned();
+        if let Some(m) = s.mixes.get_mut(&v.id) {
+            m.knob = set_knob(reg, m.knob.take(), node, v.channels as usize, v.want);
+        }
+    }
 
-    // Loopbacks, one per source and per "listen on".
-    let wanted: HashMap<&str, &graph::LoopSpec> =
-        plan.loops.iter().map(|l| (l.name.as_str(), l)).collect();
-    let gone: Vec<String> = s
-        .loops
-        .keys()
-        .filter(|k| !wanted.contains_key(k.as_str()))
-        .cloned()
-        .collect();
-    for k in gone {
-        if let Some(l) = s.loops.remove(&k) {
+    // Loopbacks, one per source and per output that hears the mix.
+    for name in &c.drop_loops {
+        if let Some(l) = s.loops.remove(name) {
             drop(l.knob);
             unsafe { pw::sys::pw_impl_module_destroy(l.module) };
         }
     }
-    for spec in &plan.loops {
-        let want = (spec.volume, spec.mute);
-        if !s.loops.contains_key(&spec.name) {
-            match load_loopback(ctx, &spec.name) {
-                Some(module) => {
-                    s.loops.insert(
-                        spec.name.clone(),
-                        LoopObj {
-                            module,
-                            want,
-                            knob: None,
-                        },
-                    );
-                }
-                None => {
-                    let _ = ev.send(Event::Problem(format!(
-                        "couldn't load a loopback for {}",
-                        spec.name
-                    )));
-                    continue;
-                }
+    for name in &c.make_loops {
+        match load_loopback(ctx, name) {
+            Some(module) => {
+                s.loops.insert(name.clone(), LoopObj { module, knob: None });
+            }
+            None => {
+                let _ = ev.send(Event::Problem(format!(
+                    "couldn't load a loopback for {name}"
+                )));
             }
         }
+    }
+    for spec in &c.loop_volumes {
         let out_name = format!("{}.out", spec.name);
         let node = s.graph.node_by_name(&out_name).filter(|n| n.ours).cloned();
         if let Some(l) = s.loops.get_mut(&spec.name) {
-            l.want = want;
-            match (&l.knob, node) {
-                (Some((id, k)), Some(n)) if *id == n.id => k.set(want),
-                (_, Some(n)) => {
-                    l.knob = bind_node(reg, &n).map(|node| (n.id, Knob::new(node, 2, want)));
-                }
-                _ => {}
-            }
+            l.knob = set_knob(reg, l.knob.take(), node, 2, (spec.volume, spec.mute));
         }
     }
 
     // Meters.
-    let wanted: HashSet<&String> = plan.meters.iter().collect();
-    s.meters.retain(|k, _| wanted.contains(k));
-    for name in &plan.meters {
-        if !s.meters.contains_key(name) {
-            match make_meter(core, name) {
-                Ok(m) => {
-                    s.meters.insert(name.clone(), m);
-                }
-                Err(e) => {
-                    let _ = ev.send(Event::Problem(format!("couldn't make a level meter: {e}")));
-                }
+    for name in &c.drop_meters {
+        s.meters.remove(name);
+    }
+    for name in &c.make_meters {
+        match make_meter(core, name) {
+            Ok(m) => {
+                s.meters.insert(name.clone(), m);
+            }
+            Err(e) => {
+                let _ = ev.send(Event::Problem(format!("couldn't make a level meter: {e}")));
             }
         }
     }
 
     // Links.
-    let remove: Vec<(u32, u32)> = s
-        .links
-        .keys()
-        .filter(|k| !plan.links.contains(k))
-        .copied()
-        .collect();
-    for k in remove {
-        s.links.remove(&k);
+    for k in &c.drop_links {
+        s.links.remove(k);
         // Dropping the proxy removes a link we made; make sure anyway.
         if let Some(l) = s
             .graph
             .links
             .values()
-            .find(|l| (l.out_port, l.in_port) == k)
+            .find(|l| (l.out_port, l.in_port) == *k)
         {
             reg.destroy_global(l.id);
         }
     }
-    let existing: HashSet<(u32, u32)> = s
-        .graph
-        .links
-        .values()
-        .map(|l| (l.out_port, l.in_port))
-        .collect();
-    for k in &plan.links {
-        if s.links.contains_key(k) || existing.contains(k) {
-            continue;
-        }
-        if s.failed
-            .get(k)
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
-        {
-            continue;
-        }
+    for k in &c.make_links {
         let (Some(op), Some(ip)) = (s.graph.ports.get(&k.0), s.graph.ports.get(&k.1)) else {
             continue;
         };
@@ -882,6 +808,25 @@ fn reconcile(
                 s.failed.insert(*k, Instant::now());
             }
         }
+    }
+}
+
+/// Sets the volume on a node we hold, or binds the node first if it's new
+/// (or came back with a new id). With no node yet, nothing to set.
+fn set_knob(
+    reg: &pw::registry::RegistryRc,
+    knob: Option<(u32, Knob)>,
+    node: Option<Node>,
+    channels: usize,
+    want: Want,
+) -> Option<(u32, Knob)> {
+    match (knob, node) {
+        (Some((id, k)), Some(n)) if id == n.id => {
+            k.set(want);
+            Some((id, k))
+        }
+        (_, Some(n)) => bind_node(reg, &n).map(|node| (n.id, Knob::new(node, channels, want))),
+        (k, None) => k,
     }
 }
 
@@ -1057,20 +1002,6 @@ mod tests {
             Some("tsunagi.stream")
         );
         assert_eq!(json_name("{}"), None);
-    }
-
-    #[test]
-    fn channel_positions() {
-        assert_eq!(positions(2, false), "[ FL FR ]");
-        assert_eq!(positions(4, false), "[ FL FR AUX2 AUX3 ]");
-        assert_eq!(positions(2, true), "[ FL FR ]");
-        assert_eq!(positions(4, true), "[ FL FR RL RR ]");
-        assert_eq!(positions(6, true), "[ FL FR RL RR FC LFE ]");
-        assert_eq!(positions(8, true), "[ FL FR RL RR FC LFE SL SR ]");
-        assert_eq!(
-            positions(10, true),
-            "[ FL FR RL RR FC LFE SL SR AUX8 AUX9 ]"
-        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Tsunagi patchbay: an audio patch bay for the terminal, on PipeWire.
 
+pub mod changes;
 pub mod engine;
 pub mod graph;
 pub mod setup;

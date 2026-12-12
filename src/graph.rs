@@ -457,24 +457,24 @@ pub fn plan(setup: &Setup, g: &Graph, ours: &BTreeSet<(u32, u32)>, wait_for_rout
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::setup::{Listen, Source};
 
     /// A tiny graph builder for tests.
-    struct G {
-        g: Graph,
+    pub(crate) struct G {
+        pub(crate) g: Graph,
         next: u32,
     }
 
     impl G {
-        fn new() -> G {
+        pub(crate) fn new() -> G {
             G {
                 g: Graph::default(),
                 next: 100,
             }
         }
-        fn node(&mut self, name: &str, app: &str, class: &str, ours: bool) -> u32 {
+        pub(crate) fn node(&mut self, name: &str, app: &str, class: &str, ours: bool) -> u32 {
             self.next += 1;
             let id = self.next;
             self.g.nodes.insert(
@@ -492,7 +492,14 @@ mod tests {
             );
             id
         }
-        fn port(&mut self, node: u32, dir: Dir, ch: &str, index: u32, monitor: bool) -> u32 {
+        pub(crate) fn port(
+            &mut self,
+            node: u32,
+            dir: Dir,
+            ch: &str,
+            index: u32,
+            monitor: bool,
+        ) -> u32 {
             self.next += 1;
             let id = self.next;
             let prefix = match (dir, monitor) {
@@ -514,19 +521,19 @@ mod tests {
             );
             id
         }
-        fn stereo_out(&mut self, node: u32) -> (u32, u32) {
+        pub(crate) fn stereo_out(&mut self, node: u32) -> (u32, u32) {
             (
                 self.port(node, Dir::Out, "FL", 0, false),
                 self.port(node, Dir::Out, "FR", 1, false),
             )
         }
-        fn stereo_in(&mut self, node: u32) -> (u32, u32) {
+        pub(crate) fn stereo_in(&mut self, node: u32) -> (u32, u32) {
             (
                 self.port(node, Dir::In, "FL", 0, false),
                 self.port(node, Dir::In, "FR", 1, false),
             )
         }
-        fn link(&mut self, o: u32, i: u32, ours: bool) -> u32 {
+        pub(crate) fn link(&mut self, o: u32, i: u32, ours: bool) -> u32 {
             self.next += 1;
             let id = self.next;
             let on = self.g.ports[&o].node;
@@ -545,7 +552,7 @@ mod tests {
             id
         }
         /// A mix with `channels` inputs and monitors.
-        fn mix(&mut self, name: &str, channels: u32) -> (Vec<u32>, Vec<u32>) {
+        pub(crate) fn mix(&mut self, name: &str, channels: u32) -> (Vec<u32>, Vec<u32>) {
             let n = self.node(name, "", "Audio/Sink", true);
             let names = ["FL", "FR", "RL", "RR", "FC", "LFE"];
             let ins = (0..channels)
@@ -556,7 +563,7 @@ mod tests {
                 .collect();
             (ins, mons)
         }
-        fn looper(&mut self, name: &str) -> ((u32, u32), (u32, u32)) {
+        pub(crate) fn looper(&mut self, name: &str) -> ((u32, u32), (u32, u32)) {
             let i = self.node(&format!("{name}.in"), "", "Stream/Input/Audio", true);
             let o = self.node(&format!("{name}.out"), "", "Stream/Output/Audio", true);
             (self.stereo_in(i), self.stereo_out(o))
