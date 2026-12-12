@@ -98,6 +98,11 @@ pub enum MatchBy {
 pub struct Source {
     /// What the screen shows.
     pub name: String,
+    /// Stays the same while the source is in the mix, so taking another
+    /// source off doesn't move this one to another loopback. 0 means not
+    /// given yet (an older file); loading gives it one.
+    #[serde(default)]
+    pub id: u32,
     /// The name it's matched on: an app's `application.name` or a node's `node.name`.
     #[serde(rename = "match")]
     pub match_name: String,
@@ -110,6 +115,9 @@ pub struct Source {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Listen {
     pub name: String,
+    /// Stays the same while the output is in the list, like a source's id.
+    #[serde(default)]
+    pub id: u32,
     /// The output's `node.name`.
     pub output: String,
     #[serde(flatten)]
@@ -271,6 +279,7 @@ impl Source {
     pub fn new(name: &str, match_name: &str, by: MatchBy) -> Source {
         Source {
             name: name.to_string(),
+            id: 0,
             match_name: match_name.to_string(),
             by,
             strip: Strip::default(),
@@ -282,6 +291,7 @@ impl Listen {
     pub fn new(name: &str, output: &str) -> Listen {
         Listen {
             name: name.to_string(),
+            id: 0,
             output: output.to_string(),
             strip: Strip::default(),
         }
@@ -309,6 +319,50 @@ impl Mix {
 
     pub fn channels(&self) -> u8 {
         self.pairs * 2
+    }
+
+    /// Adds a source with an id no other source in this mix has.
+    pub fn add_source(&mut self, mut s: Source) -> &mut Source {
+        s.id = next_id(self.sources.iter().map(|s| s.id));
+        self.sources.push(s);
+        self.sources.last_mut().expect("just pushed")
+    }
+
+    /// Adds an output to Listen on, with an id no other one has.
+    pub fn add_listen(&mut self, mut l: Listen) -> &mut Listen {
+        l.id = next_id(self.listen.iter().map(|l| l.id));
+        self.listen.push(l);
+        self.listen.last_mut().expect("just pushed")
+    }
+
+    /// Gives every source and output an id, where the file had none or two
+    /// had the same one. Ones that are fine keep theirs.
+    /// Returns true when it gave any out.
+    pub fn fill_ids(&mut self) -> bool {
+        fn fill(ids: Vec<&mut u32>) -> bool {
+            let mut gave = false;
+            let mut seen = std::collections::HashSet::new();
+            let mut used: std::collections::HashSet<u32> = ids.iter().map(|i| **i).collect();
+            let mut next = 0;
+            for id in ids {
+                if *id != 0 && seen.insert(*id) {
+                    continue;
+                }
+                loop {
+                    next += 1;
+                    if !used.contains(&next) {
+                        break;
+                    }
+                }
+                used.insert(next);
+                *id = next;
+                gave = true;
+            }
+            gave
+        }
+        let a = fill(self.sources.iter_mut().map(|s| &mut s.id).collect());
+        let b = fill(self.listen.iter_mut().map(|l| &mut l.id).collect());
+        a || b
     }
 
     /// Add a channel pair. Returns false when the mix already has the most.
@@ -393,6 +447,11 @@ impl Setup {
     }
 }
 
+/// One more than the biggest id in use (ids start at 1).
+fn next_id(ids: impl Iterator<Item = u32>) -> u32 {
+    ids.max().unwrap_or(0) + 1
+}
+
 /// Lowercase letters and digits, everything else turned into `_`.
 pub fn slug(name: &str) -> String {
     let mut out = String::new();
@@ -437,17 +496,28 @@ pub fn default_path() -> PathBuf {
 
 /// Reads the setup. A missing file is an empty setup.
 pub fn load(path: &Path) -> Result<Setup, String> {
+    load_with_ids(path).map(|(s, _)| s)
+}
+
+/// Reads the setup, and says whether any source or output had to be given
+/// an id (a file from before ids). The screen saves the file then, so the
+/// ids stay the same from now on.
+pub fn load_with_ids(path: &Path) -> Result<(Setup, bool), String> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Setup::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Setup::default(), false)),
         Err(e) => return Err(format!("couldn't read {}: {e}", path.display())),
     };
-    let setup: Setup =
+    let mut setup: Setup =
         toml::from_str(&text).map_err(|e| format!("couldn't read {}: {e}", path.display()))?;
+    let mut gave = false;
+    for m in &mut setup.mixes {
+        gave |= m.fill_ids();
+    }
     setup
         .check()
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(setup)
+    Ok((setup, gave))
 }
 
 const HEADER: &str = "# Tsunagi patchbay setup. The app saves this as you go.\n\
@@ -485,17 +555,16 @@ mod tests {
         let mut s = Setup::default();
         let mut m = Mix::new("Stream Mix", "stream_mix", MixKind::Output);
         m.pairs = 2;
-        m.sources
-            .push(Source::new("Firefox", "Firefox", MatchBy::App));
+        m.add_source(Source::new("Firefox", "Firefox", MatchBy::App));
         let mut mic = Source::new("Fake Mic", "fake_mic", MatchBy::Device);
         mic.strip.left = vec![3];
         mic.strip.right = vec![4];
         mic.strip.volume = 85;
-        m.sources.push(mic);
+        m.add_source(mic);
         let mut l = Listen::new("Headphones", "fake_headphones");
         l.strip.left = vec![1, 3];
         l.strip.right = vec![2, 4];
-        m.listen.push(l);
+        m.add_listen(l);
         s.mixes.push(m);
         let mut off = Mix::new("Zoom Out", "zoom_out", MixKind::Mic);
         off.on = false;
@@ -578,6 +647,61 @@ mod tests {
             .collect();
         assert_eq!(names.len(), 1, "{names:?}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn old_files_get_ids_once() {
+        let text = r#"
+[[mix]]
+name = "A"
+id = "a"
+[[mix.source]]
+name = "Firefox"
+match = "Firefox"
+[[mix.source]]
+name = "mpv"
+match = "mpv"
+[[mix.listen]]
+name = "Headphones"
+output = "hp"
+"#;
+        let dir = std::env::temp_dir().join(format!("tsunagi-ids-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("setup.toml");
+        std::fs::write(&p, text).unwrap();
+        let (s, gave) = load_with_ids(&p).unwrap();
+        assert!(gave);
+        let ids: Vec<u32> = s.mixes[0].sources.iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec![1, 2]);
+        assert_eq!(s.mixes[0].listen[0].id, 1);
+        // Saved with its ids, it loads the same and needs nothing more.
+        save(&p, &s).unwrap();
+        let (again, gave) = load_with_ids(&p).unwrap();
+        assert!(!gave);
+        assert_eq!(again, s);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ids_stay_put_and_duplicates_get_new_ones() {
+        let mut m = Mix::new("A", "a", MixKind::Output);
+        for n in ["one", "two", "three"] {
+            m.add_source(Source::new(n, n, MatchBy::App));
+        }
+        m.sources.remove(0);
+        let ids: Vec<u32> = m.sources.iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec![2, 3], "the others keep their ids");
+        assert_eq!(
+            m.add_source(Source::new("four", "four", MatchBy::App)).id,
+            4
+        );
+        // Copied by hand in the file: the second one gets a new id.
+        let copy = m.sources[0].clone();
+        m.sources.push(copy);
+        assert!(m.fill_ids());
+        let ids: Vec<u32> = m.sources.iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec![2, 3, 4, 1]);
+        assert!(!m.fill_ids());
     }
 
     #[test]

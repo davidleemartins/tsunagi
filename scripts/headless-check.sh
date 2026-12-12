@@ -40,9 +40,9 @@ sleep 3
 "$bin" --dump > "$work/dump.txt"
 grep -q 'tsunagi.stream_mix (Audio/Sink, 4 inputs)' "$work/dump.txt" && ok "output mix made" || bad "output mix made"
 grep -q 'tsunagi.call_mic (Audio/Source/Virtual' "$work/dump.txt" && ok "mic mix made" || bad "mic mix made"
-grep -q 'pw-play:output_FL -> tsunagi.stream_mix.src0.in:input_FL' "$work/dump.txt" && ok "Firefox wired in" || bad "Firefox wired in"
-grep -q 'tsunagi.stream_mix.src1.out:output_FL -> tsunagi.stream_mix:playback_AUX2' "$work/dump.txt" && ok "USB Mic on 3 4" || bad "USB Mic on 3 4"
-grep -q 'tsunagi.stream_mix.listen0.out:output_FL -> headphones:playback_FL' "$work/dump.txt" && ok "heard on Headphones" || bad "heard on Headphones"
+grep -q 'pw-play:output_FL -> tsunagi.stream_mix.src1.in:input_FL' "$work/dump.txt" && ok "Firefox wired in" || bad "Firefox wired in"
+grep -q 'tsunagi.stream_mix.src2.out:output_FL -> tsunagi.stream_mix:playback_AUX2' "$work/dump.txt" && ok "USB Mic on 3 4" || bad "USB Mic on 3 4"
+grep -q 'tsunagi.stream_mix.listen1.out:output_FL -> headphones:playback_FL' "$work/dump.txt" && ok "heard on Headphones" || bad "heard on Headphones"
 grep -q 'speakers' "$work/dump.txt" && bad "Speakers is off but wired" || ok "Speakers off, not wired"
 grep -q 'late_night' "$work/dump.txt" && bad "Late Night is off but made" || ok "Late Night off, not made"
 wait $run || bad "headless run exited with an error"
@@ -61,7 +61,38 @@ wait $run 2> /dev/null || true
 sleep 1
 [[ $(count_nodes) == 0 ]] && ok "nothing left after kill -9" || bad "nodes left after kill -9"
 
-# 3. The default output is left alone.
+# 3. Taking a source off leaves the others where they are. The demo file
+# has no ids, like a file from before ids, so this also checks that loading
+# gives them the same ones each time.
+"$bin" --headless --config "$work/setup.toml" > /dev/null 2>&1 &
+run=$!
+sleep 3
+node_id() {
+    pw-dump | python3 -c 'import json, sys
+for o in json.load(sys.stdin):
+    if o["type"].endswith("Node") and o["info"]["props"].get("node.name") == sys.argv[1]:
+        print(o["id"])' "$1"
+}
+before=$(node_id tsunagi.stream_mix.src2.out)
+python3 - "$work/setup.toml" <<'PY'
+import sys
+p = sys.argv[1]
+t = open(p).read()
+firefox = '[[mix.source]]\nname = "Firefox"\nid = 1\nmatch = "Firefox"\nleft = [1]\nright = [2]\n\n'
+assert firefox in t
+open(p, "w").write(t.replace(firefox, "", 1))
+PY
+sleep 3
+after=$(node_id tsunagi.stream_mix.src2.out)
+gone=$(node_id tsunagi.stream_mix.src1.out)
+[[ -n $before && $before == "$after" && -z $gone ]] \
+    && ok "taking Firefox off leaves the USB Mic alone" \
+    || bad "taking Firefox off moved the USB Mic (before $before, after $after, src1 $gone)"
+kill $run
+wait $run 2> /dev/null || true
+cp "$repo/docs/demo/setup.toml" "$work/setup.toml"
+
+# 4. The default output is left alone.
 def=$(pw-metadata 0 default.audio.sink 2>/dev/null | grep -o '"name":"[^"]*"' | head -1)
 [[ $def == '"name":"headphones"' ]] && ok "default output untouched" || bad "default output is now $def"
 

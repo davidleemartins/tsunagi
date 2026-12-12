@@ -660,7 +660,7 @@ fn source_line(
         if playing { K::Title } else { K::Dim },
     );
     if let Some(mx) = k.meter {
-        let name = graph::source_meter_name(m, i);
+        let name = graph::source_meter_name(m, src.id);
         match meter_text(app, &name, 5) {
             Some(t) if playing => {
                 c.put(mx, y, &t, K::Src((i % 4) as u8));
@@ -1136,7 +1136,7 @@ fn details(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
             if s.strip.on { K::On } else { K::Dim },
         );
         c.put_fit(l.sx + 6, y, &s.name, 9, K::Title);
-        if let Some(t) = meter_text(app, &graph::source_meter_name(m, i), 5) {
+        if let Some(t) = meter_text(app, &graph::source_meter_name(m, s.id), 5) {
             c.put(l.sx + 16, y, &t, K::Src((i % 4) as u8));
         }
         c.put(
@@ -1872,18 +1872,17 @@ mod tests {
         let mut m = Mix::new("Stream Mix", "stream_mix", MixKind::Output);
         m.on = true;
         m.pairs = 2;
-        m.sources
-            .push(Source::new("Firefox", "Firefox", MatchBy::App));
+        m.add_source(Source::new("Firefox", "Firefox", MatchBy::App));
         let mut mic = Source::new("USB Mic", "alsa_input.usb", MatchBy::Device);
         mic.strip.left = vec![3];
         mic.strip.right = vec![4];
         mic.strip.volume = 85;
-        m.sources.push(mic);
+        m.add_source(mic);
         let mut hp = Listen::new("Headphones", "hp");
         hp.strip.left = vec![1, 3];
         hp.strip.right = vec![2, 4];
         hp.strip.volume = 70;
-        m.listen.push(hp);
+        m.add_listen(hp);
         setup.mixes.push(m);
         let mut app = App::new(setup, PathBuf::from("/nonexistent/setup.toml"));
         let mut g = Graph::default();

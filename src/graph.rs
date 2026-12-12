@@ -240,13 +240,13 @@ pub fn is_mix_node(name: &str) -> bool {
 }
 
 /// The loopback that carries one source into one mix, with its own volume.
-pub fn source_loop_name(mix: &Mix, index: usize) -> String {
-    format!("{}.src{}", mix.node_name(), index)
+pub fn source_loop_name(mix: &Mix, id: u32) -> String {
+    format!("{}.src{}", mix.node_name(), id)
 }
 
 /// The loopback that carries a mix to an output you listen on.
-pub fn listen_loop_name(mix: &Mix, index: usize) -> String {
-    format!("{}.listen{}", mix.node_name(), index)
+pub fn listen_loop_name(mix: &Mix, id: u32) -> String {
+    format!("{}.listen{}", mix.node_name(), id)
 }
 
 pub fn meter_name(mix: &Mix) -> String {
@@ -254,8 +254,8 @@ pub fn meter_name(mix: &Mix) -> String {
 }
 
 /// The meter that shows how loud one source is, after its volume.
-pub fn source_meter_name(mix: &Mix, index: usize) -> String {
-    format!("{}.meter", source_loop_name(mix, index))
+pub fn source_meter_name(mix: &Mix, id: u32) -> String {
+    format!("{}.meter", source_loop_name(mix, id))
 }
 
 /// Links every port in `from` to a stereo meter: odd channels to its left,
@@ -337,17 +337,17 @@ pub fn plan(setup: &Setup, g: &Graph, ours: &BTreeSet<(u32, u32)>, wait_for_rout
         p.meters.push(meter_name(mix));
         link_meter(&mut p, g, &mix_outputs, &meter_name(mix));
 
-        for (i, src) in mix.sources.iter().enumerate() {
+        for src in &mix.sources {
             if !src.strip.on {
                 continue;
             }
-            let name = source_loop_name(mix, i);
+            let name = source_loop_name(mix, src.id);
             p.loops.push(LoopSpec {
                 name: name.clone(),
                 volume: side_volumes(src.strip.volume, src.strip.balance),
                 mute: src.strip.mute,
             });
-            p.meters.push(source_meter_name(mix, i));
+            p.meters.push(source_meter_name(mix, src.id));
             let (Some(lin), Some(lout)) = (
                 g.node_by_name(&format!("{name}.in")).filter(|n| n.ours),
                 g.node_by_name(&format!("{name}.out")).filter(|n| n.ours),
@@ -385,7 +385,7 @@ pub fn plan(setup: &Setup, g: &Graph, ours: &BTreeSet<(u32, u32)>, wait_for_rout
                 }
             }
             let lout_ports = g.sound_outputs(lout);
-            link_meter(&mut p, g, &lout_ports, &source_meter_name(mix, i));
+            link_meter(&mut p, g, &lout_ports, &source_meter_name(mix, src.id));
             for out in lout_ports {
                 let chans = match out.channel.as_str() {
                     "FL" => &src.strip.left,
@@ -400,11 +400,11 @@ pub fn plan(setup: &Setup, g: &Graph, ours: &BTreeSet<(u32, u32)>, wait_for_rout
             }
         }
 
-        for (i, l) in mix.listen.iter().enumerate() {
+        for l in &mix.listen {
             if !l.strip.on {
                 continue;
             }
-            let name = listen_loop_name(mix, i);
+            let name = listen_loop_name(mix, l.id);
             p.loops.push(LoopSpec {
                 name: name.clone(),
                 volume: side_volumes(l.strip.volume, l.strip.balance),
@@ -576,10 +576,9 @@ mod tests {
         let (ins, _) = t.mix("tsunagi.stream", 2);
         let ff = t.node("firefox-1", "Firefox", "Stream/Output/Audio", false);
         let (fl, fr) = t.stereo_out(ff);
-        let (lin, lout) = t.looper("tsunagi.stream.src0");
+        let (lin, lout) = t.looper("tsunagi.stream.src1");
         let mut m = Mix::new("Stream", "stream", MixKind::Output);
-        m.sources
-            .push(Source::new("Firefox", "Firefox", MatchBy::App));
+        m.add_source(Source::new("Firefox", "Firefox", MatchBy::App));
         let p = plan(&setup_with(m), &t.g, &BTreeSet::new(), false);
         assert_eq!(p.mixes, vec!["stream"]);
         assert_eq!(p.loops.len(), 1);
@@ -596,12 +595,12 @@ mod tests {
         let b = t.node("firefox-b", "Firefox", "Stream/Output/Audio", false);
         let (afl, afr) = t.stereo_out(a);
         let (bfl, bfr) = t.stereo_out(b);
-        let (lin, lout) = t.looper("tsunagi.stream.src0");
+        let (lin, lout) = t.looper("tsunagi.stream.src1");
         let mut m = Mix::new("Stream", "stream", MixKind::Output);
         m.pairs = 2;
         let mut s = Source::new("Firefox", "Firefox", MatchBy::App);
         crate::setup::Sides::toggle_pair(&mut s.strip, 2);
-        m.sources.push(s);
+        m.add_source(s);
         let p = plan(&setup_with(m), &t.g, &BTreeSet::new(), false);
         for x in [(afl, lin.0), (afr, lin.1), (bfl, lin.0), (bfr, lin.1)] {
             assert!(p.links.contains(&x));
@@ -624,10 +623,9 @@ mod tests {
         t.mix("tsunagi.meet", 2);
         let mic = t.node("alsa_input.usb-mic", "", "Audio/Source", false);
         let m0 = t.port(mic, Dir::Out, "MONO", 0, false);
-        let (lin, _) = t.looper("tsunagi.meet.src0");
+        let (lin, _) = t.looper("tsunagi.meet.src1");
         let mut m = Mix::new("Meet", "meet", MixKind::Mic);
-        m.sources
-            .push(Source::new("Mic", "alsa_input.usb-mic", MatchBy::Device));
+        m.add_source(Source::new("Mic", "alsa_input.usb-mic", MatchBy::Device));
         let p = plan(&setup_with(m), &t.g, &BTreeSet::new(), false);
         assert!(p.links.contains(&(m0, lin.0)));
         assert!(p.links.contains(&(m0, lin.1)));
@@ -640,9 +638,9 @@ mod tests {
         let n = t.node("movie", "mpv", "Stream/Output/Audio", false);
         let (fl, fr) = t.stereo_out(n);
         let fc = t.port(n, Dir::Out, "FC", 2, false);
-        let (lin, _) = t.looper("tsunagi.s.src0");
+        let (lin, _) = t.looper("tsunagi.s.src1");
         let mut m = Mix::new("S", "s", MixKind::Output);
-        m.sources.push(Source::new("mpv", "mpv", MatchBy::App));
+        m.add_source(Source::new("mpv", "mpv", MatchBy::App));
         let p = plan(&setup_with(m), &t.g, &BTreeSet::new(), false);
         assert!(p.links.contains(&(fl, lin.0)));
         assert!(p.links.contains(&(fr, lin.1)));
@@ -656,13 +654,13 @@ mod tests {
         let (_, mons) = t.mix("tsunagi.stream", 4);
         let hp = t.node("fake_headphones", "", "Audio/Sink", false);
         let (hl, hr) = t.stereo_in(hp);
-        let (lin, lout) = t.looper("tsunagi.stream.listen0");
+        let (lin, lout) = t.looper("tsunagi.stream.listen1");
         let mut m = Mix::new("Stream", "stream", MixKind::Output);
         m.pairs = 2;
         let mut l = Listen::new("Headphones", "fake_headphones");
         l.strip.left = vec![1, 3];
         l.strip.right = vec![2, 4];
-        m.listen.push(l);
+        m.add_listen(l);
         let p = plan(&setup_with(m), &t.g, &BTreeSet::new(), false);
         let want: BTreeSet<_> = [
             (mons[0], lin.0),
@@ -682,11 +680,11 @@ mod tests {
         t.mix("tsunagi.stream", 2);
         let ff = t.node("f", "Firefox", "Stream/Output/Audio", false);
         t.stereo_out(ff);
-        t.looper("tsunagi.stream.src0");
+        t.looper("tsunagi.stream.src1");
         let mut m = Mix::new("Stream", "stream", MixKind::Output);
         let mut s = Source::new("Firefox", "Firefox", MatchBy::App);
         s.strip.on = false;
-        m.sources.push(s);
+        m.add_source(s);
         let p = plan(&setup_with(m.clone()), &t.g, &BTreeSet::new(), false);
         assert!(p.links.is_empty() && p.loops.is_empty());
         m.on = false;
@@ -700,12 +698,11 @@ mod tests {
         t.mix("tsunagi.stream", 2);
         let ff = t.node("f", "Firefox", "Stream/Output/Audio", false);
         let (fl, fr) = t.stereo_out(ff);
-        t.looper("tsunagi.stream.src0");
+        t.looper("tsunagi.stream.src1");
         let hp = t.node("fake_headphones", "", "Audio/Sink", false);
         let (hl, hr) = t.stereo_in(hp);
         let mut m = Mix::new("Stream", "stream", MixKind::Output);
-        m.sources
-            .push(Source::new("Firefox", "Firefox", MatchBy::App));
+        m.add_source(Source::new("Firefox", "Firefox", MatchBy::App));
         let s = setup_with(m);
         let p = plan(&s, &t.g, &BTreeSet::new(), true);
         assert!(!p.links.iter().any(|(o, _)| *o == fl));
@@ -747,12 +744,46 @@ mod tests {
         let ml = t.port(other, Dir::Out, "FL", 0, true);
         let _mr = t.port(other, Dir::Out, "FR", 1, true);
         t.port(other, Dir::In, "FL", 0, false);
-        let (lin, lout) = t.looper("tsunagi.stream.src0");
+        let (lin, lout) = t.looper("tsunagi.stream.src1");
         let mut m = Mix::new("Stream", "stream", MixKind::Output);
-        m.sources
-            .push(Source::new("Podcast", "tsunagi.podcast", MatchBy::Device));
+        m.add_source(Source::new("Podcast", "tsunagi.podcast", MatchBy::Device));
         let p = plan(&setup_with(m), &t.g, &BTreeSet::new(), false);
         assert!(p.links.contains(&(ml, lin.0)));
         assert!(p.links.contains(&(lout.0, ins[0])));
+    }
+
+    #[test]
+    fn taking_a_source_off_leaves_the_others_on_their_loopbacks() {
+        let mut m = Mix::new("Stream", "stream", MixKind::Output);
+        for n in ["Firefox", "mpv", "Spotify"] {
+            m.add_source(Source::new(n, n, MatchBy::App));
+        }
+        let t = G::new();
+        let before = plan(&setup_with(m.clone()), &t.g, &BTreeSet::new(), false);
+        m.sources.remove(0);
+        let after = plan(&setup_with(m), &t.g, &BTreeSet::new(), false);
+        let names = |p: &Plan| p.loops.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            names(&before),
+            [
+                "tsunagi.stream.src1",
+                "tsunagi.stream.src2",
+                "tsunagi.stream.src3"
+            ]
+        );
+        assert_eq!(
+            names(&after),
+            ["tsunagi.stream.src2", "tsunagi.stream.src3"]
+        );
+        assert!(
+            after
+                .meters
+                .contains(&"tsunagi.stream.src2.meter".to_string())
+        );
+        assert!(
+            !after
+                .meters
+                .contains(&"tsunagi.stream.src1.meter".to_string())
+        );
     }
 }

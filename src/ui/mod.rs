@@ -353,6 +353,9 @@ impl App {
         }
         if self.last_push.elapsed() >= Duration::from_millis(120) {
             self.last_push = Instant::now();
+            // Forget meters that are gone (a source taken off or turned off).
+            let pending = &self.pending;
+            self.levels.retain(|k, _| pending.contains_key(k));
             for (k, v) in self.pending.drain() {
                 let h = self.levels.entry(k).or_default();
                 h.push_back(v);
@@ -1125,7 +1128,7 @@ impl App {
                 KeyCode::Enter if !outputs.is_empty() => {
                     let p = outputs[sel].clone();
                     if let Some(m) = self.current_mut() {
-                        m.listen.push(Listen::new(&p.label, &p.match_name));
+                        m.add_listen(Listen::new(&p.label, &p.match_name));
                         let name = m.name.clone();
                         self.say(
                             format!("You hear {name} on {} now", p.label),
@@ -1235,7 +1238,7 @@ impl App {
             s.strip.volume = MIC_MIX_APP_VOLUME;
         }
         let vol = s.strip.volume;
-        m.sources.push(s);
+        m.add_source(s);
         let name = m.name.clone();
         let idx = m.sources.len() - 1;
         self.focus = Focus::Sources;
@@ -1269,8 +1272,7 @@ impl App {
                     .and_then(|n| g.node_by_name(n))
                     .filter(|n| !n.name.starts_with(setup::NODE_PREFIX));
                 if let Some(n) = mic {
-                    m.sources
-                        .push(Source::new(n.label(), &n.name, MatchBy::Device));
+                    m.add_source(Source::new(n.label(), &n.name, MatchBy::Device));
                 }
                 m
             }
@@ -1282,7 +1284,7 @@ impl App {
                     .and_then(|n| g.node_by_name(n))
                     .filter(|n| !n.name.starts_with(setup::NODE_PREFIX));
                 if let Some(n) = out {
-                    m.listen.push(Listen::new(n.label(), &n.name));
+                    m.add_listen(Listen::new(n.label(), &n.name));
                 }
                 m
             }
@@ -1321,7 +1323,7 @@ impl App {
 
 /// Opens the screen. Returns when the user closes it.
 pub fn run(path: &Path, opts: Options) -> anyhow::Result<()> {
-    let setup = setup::load(path).map_err(|e| {
+    let (setup, new_ids) = setup::load_with_ids(path).map_err(|e| {
         anyhow::anyhow!(
             "{e}\nYour setup file couldn't be read, so Tsunagi didn't change anything.\n\
              Fix the file, or run tsunagi --reset to start over."
@@ -1350,6 +1352,10 @@ pub fn run(path: &Path, opts: Options) -> anyhow::Result<()> {
     }
 
     let mut app = App::new(setup, path.to_path_buf());
+    if new_ids {
+        // A file from before sources had ids: keep the ones just given.
+        app.saved = setup::save(path, &app.setup);
+    }
     if let Some(s) = first {
         app.snap = s;
     }
