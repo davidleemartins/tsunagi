@@ -189,6 +189,11 @@ So a new release is:
 2. Rewrite `RELEASE_NOTES.md` for that version, in David's voice.
 3. Merge to `main`, with David's OK.
 
+`[profile.release]` strips symbols and uses LTO with one codegen unit (David's pick, Dec 12):
+2.30 MB to 1.54 MB, same speed (idle CPU and draw time measured), builds about 12 s slower.
+opt-level s/z and panic = "abort" were left out on purpose (speed, and terminal cleanup on a
+crash).
+
 Pushing to `main` with a bumped version publishes a release, so don't bump it by accident.
 "Run workflow" on the Actions page runs the same check by hand. A release published on
 github.com, or a `v*` tag pushed from a computer, gets the binary attached too.

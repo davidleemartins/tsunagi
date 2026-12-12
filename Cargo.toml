@@ -17,3 +17,10 @@ pipewire = "0.10"
 ratatui = "0.30.2"
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
+
+# Smaller program, same speed: drop symbol names and optimize across the whole
+# program at once. Release builds take a little longer.
+[profile.release]
+strip = "symbols"
+lto = true
+codegen-units = 1
