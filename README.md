@@ -17,16 +17,20 @@ mic go into this mix, and I hear it on my headphones."
 
 ## What it does
 
-- **Mixes:** each mix shows up as a normal output (or a mic) that any app can pick.
+- **Mixes:** each mix shows up as a normal output or as a mic, your pick, and any app can
+  pick it. You can switch it later in the details (`i`, then `s`).
 - **Sources:** add apps that are playing, mics, other devices or other mixes. Each one has
   its own volume, mute and on/off.
-- **Channels in pairs:** send a source to `1 2`, `3 4` and so on. Open it to send left and
+- **Channels in pairs:** send a source to `1 2`, `3 4` and so on. Press `→` on its name to
+  get to its channels, then `⏎` to tick the pairs it goes to. You can also send left and
   right to different places.
 - **Listen on:** hear a mix on your headphones or speakers, at its own volume.
 - **Mic mixes:** build a mic for calls out of your real mic plus some music.
 - **Meters** on everything, so you can see what's actually playing.
 
 Press `i` for details: the wires as a picture, and the PipeWire names for everything.
+
+![Picking the channels for Firefox](docs/images/channels.png)
 
 ![Details, with the wires drawn out](docs/images/details.png)
 
@@ -81,8 +85,8 @@ the mixes, it gets moved back to a real device.
 ## Install
 
 The easiest way is the ready-made Linux binary from the
-[v0.1.4 release](https://github.com/davidleemartins/tsunagi/releases/tag/v0.1.4). It's an
-early pre-release. Download `tsunagi-v0.1.4-linux-x86_64.tar.gz`, unpack it and run
+[v0.1.5 release](https://github.com/davidleemartins/tsunagi/releases/tag/v0.1.5). It's an
+early pre-release. Download `tsunagi-v0.1.5-linux-x86_64.tar.gz`, unpack it and run
 `./tsunagi`. You need PipeWire running, and since it's built on Ubuntu 24.04 it may not run
 on anything older.
 
@@ -115,12 +119,14 @@ rm -r ~/.config/tsunagi
 | --- | --- |
 | `↑` `↓` | move |
 | `tab` `←` `→` | change column |
+| `→` then `⏎` | on a source or output's name: pick its channels from a list |
 | `⏎` | open a source or output: volume, balance, and left and right on their own |
 | `⏎` on a pair | list what goes into it and what hears it, and tick them |
-| `1`–`9`, `0` | channels: `3` sends to the pair `3 4` (or just channel 3 when a side is opened) |
+| `1`–`9`, `0` | channels, as a shortcut: `3` sends to the pair `3 4` (or just channel 3 when a side is opened) |
 | `-` `+` | volume, 5% at a time |
 | shift `-` `+` | volume, 1% at a time |
-| `←` `→` `b` | balance, on the balance line (`b` puts it back in the middle) |
+| `←` `→` | move the volume or balance slider, on its line (shift for 1%) |
+| `b` | balance back to the middle |
 | `m` | mute |
 | `o` | on or off |
 | `space` | turn the whole mix on or off |
@@ -128,13 +134,14 @@ rm -r ~/.config/tsunagi
 | `c` | add a pair of channels |
 | `x` | take it off |
 | `n` `e` `d` | new mix, rename, delete |
+| `s` | in the details, switch a mix between an output and a mic |
 | `i` | details |
 | `t` | separate tracks on or off, for recording each pair on its own |
 | `R` | reset everything |
 | `?` | all the keys |
 | `q` | quit |
 
-The bottom line shows the keys for the row you're on. In the close, delete and reset
+The bottom line shows the keys for the row you're on. In the close, delete, reset and switch
 boxes, `←` `→` or `tab` pick a button and `⏎` presses it; `y` and `esc` still work.
 
 ## Other options

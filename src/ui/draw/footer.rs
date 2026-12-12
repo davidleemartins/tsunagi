@@ -50,19 +50,32 @@ pub(super) fn footer_keys(app: &App, wide: bool) -> Vec<(&'static str, &'static 
         Focus::Listen => app.selected_listen_row(),
         _ => None,
     };
+    let on_chan = app.on_chan();
     let item = |add: &'static str| -> Vec<(&'static str, &'static str)> {
         match row {
-            Some(Row::Item(_)) => vec![
+            Some(Row::Item(_)) if on_chan => vec![
+                ("⏎", "pick channels"),
+                CHANNEL,
+                ("←", "back to the name"),
+                ("→", "next column"),
+            ],
+            Some(Row::Item(i)) => vec![
                 CHANNEL,
                 ("⏎", "open"),
+                if app.focus == Focus::Listen && app.open_listen == Some(i) {
+                    ("→", "next column")
+                } else {
+                    ("→", "channels")
+                },
                 ("- +", "volume"),
                 ("m", "mute"),
                 ("o", "on or off"),
                 ("x", "remove"),
             ],
             Some(Row::Level(_)) => vec![
+                ("←→", "volume"),
+                ("shift ←→", "by 1%"),
                 ("- +", "volume"),
-                ("shift - +", "by 1%"),
                 ("m", "mute"),
                 ("o", "on or off"),
                 ("esc", "close"),
@@ -84,6 +97,7 @@ pub(super) fn footer_keys(app: &App, wide: bool) -> Vec<(&'static str, &'static 
     let mut v: Vec<(&'static str, &'static str)> = if app.details && wide {
         vec![
             ("↑↓", "move"),
+            ("s", "output or mic"),
             CHANNEL,
             ("⏎", "open"),
             ("a", "add"),
@@ -135,6 +149,7 @@ pub(super) fn footer_keys(app: &App, wide: bool) -> Vec<(&'static str, &'static 
                 "channel (3 = pair 3 4)" => "channel",
                 "what goes in and who hears it" => "list",
                 "channel on or off for this side" => "channel",
+                "back to the name" => "name",
                 "mix on or off" => "on/off",
                 "on or off" => "on/off",
                 "next column" => "next",

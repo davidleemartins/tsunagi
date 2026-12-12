@@ -54,6 +54,7 @@ pub(super) fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
                 ("tab", "next column"),
                 ("1-9", "channel: 3 is the pair 3 4"),
                 ("⏎", "open a row, or list a pair"),
+                ("→ ⏎", "on a name: pick its channels"),
                 ("x", "take it off"),
                 ("a", "add a source or output"),
                 ("c", "add a channel pair"),
@@ -68,12 +69,13 @@ pub(super) fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
                 ("m", "mute"),
                 ("o", "on or off"),
                 ("space", "mix on or off"),
-                ("←→ b", "balance, on its row"),
+                ("←→", "move a slider"),
+                ("b", "balance to the middle"),
                 ("i", "details on or off"),
                 ("?", "this list"),
                 ("q", "close Tsunagi"),
                 ("R", "reset everything"),
-                ("", ""),
+                ("s", "output or mic, in i"),
             ];
             let w = 76;
             // Two lines per key when there's room, one when there isn't.
@@ -251,49 +253,238 @@ pub(super) fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
             ];
             text_box(c, l, &format!("Rename {mix_name}"), 52, &lines, None);
         }
-        Dialog::NewMix { name, template } => {
+        Dialog::NewMix {
+            name,
+            mic,
+            devices,
+            row,
+        } => {
             let w = 64;
-            let h = 21;
+            let h = 23;
             let (x, y) = center(l, w, h);
             let w = w.min(l.w - 2);
             c.dialog(x, y, w, h, "New mix");
             let field = format!(
-                "[ {name}▏{} ]",
+                "[ {name}{}{} ]",
+                if *row == 0 { "▏" } else { " " },
                 " ".repeat(34usize.saturating_sub(name.chars().count()))
             );
             c.put(x + 3, y + 2, "Name", K::Plain);
             c.put_fit(x + 16, y + 2, &field, w - 18, K::Plain);
-            c.put(x + 3, y + 4, "Start from", K::Plain);
-            for (j, (t, d)) in TEMPLATES.iter().enumerate() {
-                let yy = y + 5 + j as i32 * 3;
-                let on = j == *template;
-                c.put(
-                    x + 3,
-                    yy,
-                    if on { "(•)" } else { "( )" },
-                    if on { K::Key } else { K::Dim },
-                );
-                c.put(x + 7, yy, t, if on { K::Title } else { K::Plain });
-                c.put_fit(x + 7, yy + 1, d, w - 9, K::Dim);
-                if on {
-                    c.bg(x + 2, yy, w - 4, Bg::Sel);
-                }
+            if *row == 0 {
+                c.bg(x + 2, y + 2, w - 4, Bg::Sel);
             }
+            let yours = match (app.your_device(*mic), *mic) {
+                (Some(n), true) => format!("your mic, {}, goes into it", n.label()),
+                (Some(n), false) => format!("your speakers, {}, hear it", n.label()),
+                (None, true) => "your mic goes into it (none found right now)".into(),
+                (None, false) => "your speakers hear it (none found right now)".into(),
+            };
+            c.put(x + 3, y + 4, "Apps see it as", K::Head);
+            radio(
+                c,
+                x,
+                y + 5,
+                w,
+                (!*mic, *row == 1),
+                "an output",
+                "apps play into it, the way they play into speakers",
+            );
+            radio(
+                c,
+                x,
+                y + 7,
+                w,
+                (*mic, *row == 2),
+                "a mic",
+                "calls and recorders pick it as their mic",
+            );
+            c.put(x + 3, y + 10, "Start with", K::Head);
+            radio(
+                c,
+                x,
+                y + 11,
+                w,
+                (!*devices, *row == 3),
+                "nothing",
+                "an empty mix",
+            );
+            radio(
+                c,
+                x,
+                y + 13,
+                w,
+                (*devices, *row == 4),
+                "your devices",
+                &yours,
+            );
             c.put_fit(
                 x + 3,
-                y + 15,
+                y + 16,
                 "You can change everything after. It goes away when",
                 w - 5,
                 K::Dim,
             );
             c.put_fit(
                 x + 3,
-                y + 16,
+                y + 17,
                 "you close Tsunagi and comes back next time.",
                 w - 5,
                 K::Dim,
             );
-            buttons(c, x, w, y + 18, "Create", "Cancel", true);
+            c.put_fit(
+                x + 3,
+                y + 18,
+                "↑↓ move   space picks   ⏎ creates   esc cancels",
+                w - 5,
+                K::Dim,
+            );
+            buttons(c, x, w, y + 20, "Create", "Cancel", true);
+        }
+        Dialog::SwitchKind { yes } => {
+            let Some(m) = app.current() else { return };
+            let to_mic = m.kind == MixKind::Output;
+            let first = if to_mic {
+                format!("Calls and recorders will see {} as a mic.", m.name)
+            } else {
+                format!("Apps will see {} as an output.", m.name)
+            };
+            let users = app.mix_users(m);
+            let using = if users.is_empty() {
+                "No app is using it right now.".to_string()
+            } else {
+                let verb = if to_mic {
+                    "playing into"
+                } else {
+                    "recording from"
+                };
+                format!(
+                    "{} {} {verb} it now.",
+                    join_names(&users),
+                    if users.len() == 1 { "is" } else { "are" }
+                )
+            };
+            let action = if to_mic {
+                "Make it a mic"
+            } else {
+                "Make it an output"
+            };
+            let lines = [
+                (first.as_str(), K::Plain),
+                ("", K::Plain),
+                (
+                    "Tsunagi removes the mix and makes it again, so any",
+                    K::Plain,
+                ),
+                (
+                    "app using it now loses it until you pick it again",
+                    K::Plain,
+                ),
+                ("in that app.", K::Plain),
+                (using.as_str(), K::Plain),
+                ("", K::Plain),
+                ("Its sources, pairs and Listen on stay as they are.", K::Dim),
+                ("", K::Plain),
+                (
+                    "←→ picks a button, ⏎ presses it. y switches, esc cancels.",
+                    K::Plain,
+                ),
+            ];
+            text_box(
+                c,
+                l,
+                &format!(
+                    "Make {} {}?",
+                    m.name,
+                    if to_mic { "a mic" } else { "an output" }
+                ),
+                62,
+                &lines,
+                Some((action, "Cancel", *yes)),
+            );
+        }
+        Dialog::Route {
+            src,
+            item,
+            sel,
+            sides,
+            ..
+        } => {
+            let Some(m) = app.current() else { return };
+            let (name, strip) = if *src {
+                let Some(s) = m.sources.get(*item) else {
+                    return;
+                };
+                (&s.name, &s.strip)
+            } else {
+                let Some(o) = m.listen.get(*item) else { return };
+                (&o.name, &o.strip)
+            };
+            let verb = if *src { "goes to" } else { "hears" };
+            let mut lines: Vec<(String, String, K, bool)> = vec![];
+            let mut pick = 0;
+            for line in route_lines(m.pairs, *sides) {
+                let here = line.pickable() && pick == *sel;
+                if line.pickable() {
+                    pick += 1;
+                }
+                let tick = |on: bool| if on { "[✓]" } else { "[ ]" };
+                lines.push(match line {
+                    RouteLine::Head(0) => ("CHANNEL PAIRS".into(), String::new(), K::Head, false),
+                    RouteLine::Head(h) => (
+                        format!(
+                            "{} {}",
+                            if h == 1 { "LEFT" } else { "RIGHT" },
+                            verb.to_uppercase()
+                        ),
+                        String::new(),
+                        K::Head,
+                        false,
+                    ),
+                    RouteLine::Blank => (String::new(), String::new(), K::Plain, false),
+                    RouteLine::Pair(p) => {
+                        let on = strip.pairs().contains(&p);
+                        (
+                            format!("{} {} {}", tick(on), p * 2 - 1, p * 2),
+                            pair_note(m, *src, *item, p, on),
+                            K::Plain,
+                            here,
+                        )
+                    }
+                    RouteLine::Side(right, ch) => {
+                        let side = if right { &strip.right } else { &strip.left };
+                        (
+                            format!("{} {ch}", tick(side.contains(&ch))),
+                            String::new(),
+                            K::Plain,
+                            here,
+                        )
+                    }
+                    RouteLine::AddPair => (
+                        "+ add a pair".into(),
+                        format!("makes {} {}", m.pairs * 2 + 1, m.pairs * 2 + 2),
+                        K::Plain,
+                        here,
+                    ),
+                    RouteLine::Switch => (
+                        if *sides {
+                            "Back to pairs".into()
+                        } else {
+                            "Left and right on their own…".into()
+                        },
+                        String::new(),
+                        K::Plain,
+                        here,
+                    ),
+                });
+            }
+            pick_box(
+                c,
+                l,
+                &format!("{name} {verb}"),
+                &lines,
+                &["space ticks, ⏎ is done, esc puts it back."],
+            );
         }
         Dialog::AddSource { apps, devices, sel } => {
             let mut lines: Vec<(String, String, K, bool)> = vec![];
@@ -328,7 +519,7 @@ pub(super) fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
                 &format!("Add to {mix_name}"),
                 &lines,
                 &[
-                    "It goes to 1 2. Press a number after to move it.",
+                    "It goes to 1 2. You can pick its channels after.",
                     "⏎ adds, esc cancels.",
                 ],
             );
@@ -348,11 +539,54 @@ pub(super) fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
                 &format!("Hear {mix_name} on"),
                 &lines,
                 &[
-                    "It hears 1 2. Press a number after to change it.",
+                    "It hears 1 2. You can pick its channels after.",
                     "⏎ adds, esc cancels.",
                 ],
             );
         }
+    }
+}
+
+/// A choice in the New mix dialog: (picked, cursor on it).
+fn radio(c: &mut Canvas, x: i32, y: i32, w: i32, (on, cursor): (bool, bool), t: &str, d: &str) {
+    c.put(
+        x + 3,
+        y,
+        if on { "(•)" } else { "( )" },
+        if on { K::Key } else { K::Dim },
+    );
+    c.put(x + 7, y, t, if on { K::Title } else { K::Plain });
+    c.put_fit(x + 7, y + 1, d, w - 9, K::Dim);
+    if cursor {
+        c.bg(x + 2, y, w - 4, Bg::Sel);
+    }
+}
+
+/// "Firefox", "Firefox and Music", "Firefox, Music and Chrome".
+fn join_names(v: &[String]) -> String {
+    match v {
+        [] => String::new(),
+        [a] => a.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Who else is on a pair, for the channel list. For a source: the other
+/// sources on it. For an output: what goes into it.
+fn pair_note(m: &Mix, src: bool, item: usize, pair: u8, on: bool) -> String {
+    let names: Vec<&str> = m
+        .sources
+        .iter()
+        .enumerate()
+        .filter(|(j, s)| !(src && *j == item) && s.strip.on)
+        .filter(|(_, s)| feeds_pair(s.strip.left.iter().chain(&s.strip.right), pair))
+        .map(|(_, s)| s.name.as_str())
+        .collect();
+    match (names.is_empty(), src, on) {
+        (true, true, true) => "only this".into(),
+        (true, _, _) => "nothing yet".into(),
+        (false, true, _) => format!("also {}", names.join(", ")),
+        (false, false, _) => names.join(", "),
     }
 }
 
@@ -377,12 +611,31 @@ pub(super) fn pick_box(
     let (x, y) = center(l, w, h);
     let w = w.min(l.w - 2);
     c.dialog(x, y, w, h, title);
+    // Notes sit at the right. When one is too long for that, they start
+    // right after the longest label that has one instead.
+    let note_max = shown
+        .iter()
+        .map(|(_, b, ..)| b.chars().count())
+        .max()
+        .unwrap_or(0);
+    let longest = shown
+        .iter()
+        .filter(|(a, b, k, _)| *k == K::Plain && !a.is_empty() && !b.is_empty())
+        .map(|(a, ..)| a.chars().count() as i32)
+        .max()
+        .unwrap_or(0);
+    let nx = if note_max <= 14 {
+        x + w - 16
+    } else {
+        (x + 5 + longest + 4).min(x + w - 16)
+    };
     for (j, (a, b, k, on)) in shown.iter().enumerate() {
         let yy = y + 2 + j as i32;
         if *k == K::Plain && !a.is_empty() {
             c.put(x + 3, yy, if *on { "▸" } else { " " }, K::Key);
-            c.put_fit(x + 5, yy, a, w - 22, if *on { K::Title } else { K::Plain });
-            c.put_fit(x + w - 16, yy, b, 14, K::Dim);
+            let aw = if b.is_empty() { w - 8 } else { nx - x - 7 };
+            c.put_fit(x + 5, yy, a, aw, if *on { K::Title } else { K::Plain });
+            c.put_fit(nx, yy, b, x + w - 2 - nx, K::Dim);
             if *on {
                 c.bg(x + 2, yy, w - 4, Bg::Sel);
             }

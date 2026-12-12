@@ -23,6 +23,8 @@ pub const MIC_MIX_APP_VOLUME: u8 = 30;
 const SAVE_AFTER: Duration = Duration::from_millis(500);
 /// How many level readings each meter keeps for its little graph.
 const METER_HISTORY: usize = 5;
+/// The second half of the status line while the cursor is on a row's channels.
+const PICK_HINT: &str = "⏎ picks channels";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Focus {
@@ -111,9 +113,25 @@ pub enum Dialog {
         outputs: Vec<Pick>,
         sel: usize,
     },
+    /// `row`: 0 the name, 1 output, 2 mic, 3 start empty, 4 your devices.
     NewMix {
         name: String,
-        template: usize,
+        mic: bool,
+        devices: bool,
+        row: usize,
+    },
+    /// Switch a mix between an output and a mic. Cancel is picked first.
+    SwitchKind {
+        yes: bool,
+    },
+    /// The channel list of one source (`src`) or output, opened from its
+    /// channels. Changes show right away; esc puts `before` back.
+    Route {
+        src: bool,
+        item: usize,
+        sel: usize,
+        sides: bool,
+        before: (Vec<u8>, Vec<u8>),
     },
     Rename {
         name: String,
@@ -135,17 +153,47 @@ pub enum Dialog {
     },
 }
 
-pub const TEMPLATES: [(&str, &str); 3] = [
-    (
-        "Apps for a stream",
-        "apps you pick on 1 2, heard in your headphones",
-    ),
-    (
-        "Mic plus music for calls",
-        "your mic with music under it; calls hear a mic",
-    ),
-    ("Empty", "nothing added yet"),
-];
+/// A line in the channel list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RouteLine {
+    /// A heading: 0 pairs, 1 left side, 2 right side.
+    Head(u8),
+    Blank,
+    Pair(u8),
+    /// One channel for one side (false = left).
+    Side(bool, u8),
+    AddPair,
+    /// Switches between pairs and single channels.
+    Switch,
+}
+
+impl RouteLine {
+    pub fn pickable(self) -> bool {
+        !matches!(self, RouteLine::Head(_) | RouteLine::Blank)
+    }
+}
+
+/// The lines of the channel list for a mix with `pairs` pairs.
+pub fn route_lines(pairs: u8, sides: bool) -> Vec<RouteLine> {
+    let mut v = vec![];
+    if sides {
+        v.push(RouteLine::Head(1));
+        v.extend((1..=pairs).map(|p| RouteLine::Side(false, p * 2 - 1)));
+        v.push(RouteLine::Blank);
+        v.push(RouteLine::Head(2));
+        v.extend((1..=pairs).map(|p| RouteLine::Side(true, p * 2)));
+        v.push(RouteLine::Blank);
+    } else {
+        v.push(RouteLine::Head(0));
+        v.extend((1..=pairs).map(RouteLine::Pair));
+        v.push(RouteLine::Blank);
+        if pairs < MAX_PAIRS {
+            v.push(RouteLine::AddPair);
+        }
+    }
+    v.push(RouteLine::Switch);
+    v
+}
 
 /// What a key does in a dialog with two buttons.
 enum Answer {
@@ -234,6 +282,9 @@ pub struct App {
     pub cur: [usize; 4],
     pub open_source: Option<usize>,
     pub open_listen: Option<usize>,
+    /// The cursor is on the channels of the selected source or output,
+    /// not its name.
+    pub chan: bool,
     pub details: bool,
     pub dialog: Option<Dialog>,
     pub status: (String, String),
@@ -280,6 +331,7 @@ impl App {
             cur: [0; 4],
             open_source: None,
             open_listen: None,
+            chan: false,
             details: false,
             dialog: None,
             status,
@@ -417,12 +469,22 @@ impl App {
         self.mix = i;
         self.open_source = None;
         self.open_listen = None;
+        self.chan = false;
         self.cur[Focus::Sources.index()] = 0;
         self.cur[Focus::Channels.index()] = 0;
         self.cur[Focus::Listen.index()] = 0;
     }
 
     pub fn key(&mut self, k: KeyEvent) {
+        self.key_inner(k);
+        // The "goes to … ⏎ picks channels" line only makes sense while the
+        // cursor is on the channels, so it goes when the cursor leaves.
+        if self.dialog.is_none() && !self.on_chan() && self.status.1 == PICK_HINT {
+            self.status = (String::new(), String::new());
+        }
+    }
+
+    fn key_inner(&mut self, k: KeyEvent) {
         if k.kind == KeyEventKind::Release {
             return;
         }
@@ -439,6 +501,19 @@ impl App {
         let n = self.rows_in(self.focus);
         let f = self.focus.index();
         let fine = k.modifiers.contains(KeyModifiers::SHIFT);
+        if self.on_level_row() {
+            match k.code {
+                KeyCode::Left | KeyCode::Char('h') => {
+                    return self.volume(if fine { -1 } else { -5 });
+                }
+                KeyCode::Right | KeyCode::Char('l') => {
+                    return self.volume(if fine { 1 } else { 5 });
+                }
+                KeyCode::Char('H') => return self.volume(-1),
+                KeyCode::Char('L') => return self.volume(1),
+                _ => {}
+            }
+        }
         if self.on_balance_row() {
             match k.code {
                 KeyCode::Left | KeyCode::Char('h') => {
@@ -459,17 +534,50 @@ impl App {
                 if self.focus == Focus::Mixes && self.cur[f] < self.setup.mixes.len() {
                     self.select_mix(self.cur[f]);
                 }
+                self.keep_chan();
             }
             KeyCode::Down | KeyCode::Char('j') => {
                 self.cur[f] = (self.row(self.focus) + 1).min(n.saturating_sub(1));
                 if self.focus == Focus::Mixes && self.cur[f] < self.setup.mixes.len() {
                     self.select_mix(self.cur[f]);
                 }
+                self.keep_chan();
             }
-            KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => self.move_focus(true),
-            KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => self.move_focus(false),
+            KeyCode::Tab => {
+                self.chan = false;
+                self.move_focus(true);
+            }
+            KeyCode::BackTab => {
+                self.chan = false;
+                self.move_focus(false);
+            }
+            // → goes from a name onto its channels, then on to the next
+            // column; ← comes back the same way.
+            KeyCode::Right | KeyCode::Char('l') => {
+                if !self.chan && self.can_chan() {
+                    self.chan = true;
+                    self.say_route();
+                } else {
+                    self.chan = false;
+                    self.move_focus(true);
+                }
+            }
+            KeyCode::Left | KeyCode::Char('h') => {
+                if self.on_chan() {
+                    self.chan = false;
+                } else {
+                    self.chan = false;
+                    self.move_focus(false);
+                    if self.can_chan() {
+                        self.chan = true;
+                        self.say_route();
+                    }
+                }
+            }
+            KeyCode::Enter if self.on_chan() => self.open_route(),
             KeyCode::Enter => self.enter(),
             KeyCode::Esc => {
+                self.chan = false;
                 if let Some(i) = self.open_source.take() {
                     self.cur[Focus::Sources.index()] = self
                         .source_rows()
@@ -489,11 +597,16 @@ impl App {
             KeyCode::Char('q') => self.dialog = Some(Dialog::Close { yes: true }),
             KeyCode::Char('R') => self.dialog = Some(Dialog::Reset { yes: false }),
             KeyCode::Char('i') => self.details = !self.details,
-            KeyCode::Char('n') => {
-                self.dialog = Some(Dialog::NewMix {
-                    name: self.next_mix_name(),
-                    template: 0,
-                })
+            KeyCode::Char('n') => self.open_new_mix(),
+            KeyCode::Char('s') if self.current().is_some() => {
+                if self.details {
+                    self.dialog = Some(Dialog::SwitchKind { yes: false });
+                } else {
+                    self.say(
+                        "s switches a mix between output and mic",
+                        "in the details view: press i first",
+                    );
+                }
             }
             KeyCode::Char('a') => {
                 if self.focus == Focus::Listen {
@@ -525,7 +638,11 @@ impl App {
             KeyCode::Char('+') => self.volume(1),
             KeyCode::Char('-') => self.volume(if fine { -1 } else { -5 }),
             KeyCode::Char('=') => self.volume(if fine { 1 } else { 5 }),
-            KeyCode::Char('x') | KeyCode::Delete | KeyCode::Backspace => self.take_off(),
+            // On the channels, x would take the whole source off, which
+            // isn't what the cursor shows, so it does nothing there.
+            KeyCode::Char('x') | KeyCode::Delete | KeyCode::Backspace if !self.on_chan() => {
+                self.take_off()
+            }
             KeyCode::Char(c @ '0'..='9') => {
                 let ch = if c == '0' { 10 } else { c as u8 - b'0' };
                 self.number(ch);
@@ -546,6 +663,95 @@ impl App {
         };
     }
 
+    fn open_new_mix(&mut self) {
+        self.dialog = Some(Dialog::NewMix {
+            name: self.next_mix_name(),
+            mic: false,
+            devices: true,
+            row: 0,
+        });
+    }
+
+    /// The selected row is a whole source, or an output that isn't opened
+    /// (an opened output shows its left and right lines instead).
+    fn can_chan(&self) -> bool {
+        match self.selected_item_row() {
+            Some((Row::Item(_), true)) => true,
+            Some((Row::Item(i), false)) => self.open_listen != Some(i),
+            _ => false,
+        }
+    }
+
+    /// The cursor is on the channels of a source or output.
+    pub fn on_chan(&self) -> bool {
+        self.chan && self.can_chan()
+    }
+
+    /// After ↑↓: stay on the channels if the new row has them.
+    fn keep_chan(&mut self) {
+        if !self.can_chan() {
+            self.chan = false;
+        }
+    }
+
+    /// "USB Mic goes to 3 4" for the selected row.
+    fn say_route(&mut self) {
+        let Some((row, is_src)) = self.selected_item_row() else {
+            return;
+        };
+        let Some(i) = row.item() else { return };
+        let Some(m) = self.current() else { return };
+        let t = if is_src {
+            m.sources
+                .get(i)
+                .map(|s| format!("{} goes to {}", s.name, s.strip.route_text()))
+        } else {
+            m.listen
+                .get(i)
+                .map(|o| format!("{} hears {}", o.name, o.strip.route_text()))
+        };
+        if let Some(t) = t {
+            self.say(t, PICK_HINT);
+        }
+    }
+
+    fn open_route(&mut self) {
+        let Some((row, src)) = self.selected_item_row() else {
+            return;
+        };
+        let Some(item) = row.item() else { return };
+        let Some(m) = self.current() else { return };
+        let strip = if src {
+            m.sources.get(item).map(|s| &s.strip)
+        } else {
+            m.listen.get(item).map(|o| &o.strip)
+        };
+        let Some(strip) = strip else { return };
+        let before = (strip.left.clone(), strip.right.clone());
+        // Start on the first pair it uses, or 1 2.
+        let first = strip.pairs().first().copied().unwrap_or(1);
+        let sel = (first as usize).saturating_sub(1);
+        self.dialog = Some(Dialog::Route {
+            src,
+            item,
+            sel,
+            sides: false,
+            before,
+        });
+    }
+
+    /// The strip and name of a source or output, by index.
+    fn strip_at(&mut self, src: bool, item: usize) -> Option<(&mut Strip, String)> {
+        let m = self.setup.mixes.get_mut(self.mix)?;
+        if src {
+            let s = m.sources.get_mut(item)?;
+            Some((&mut s.strip, s.name.clone()))
+        } else {
+            let o = m.listen.get_mut(item)?;
+            Some((&mut o.strip, o.name.clone()))
+        }
+    }
+
     fn next_mix_name(&self) -> String {
         let n = self.setup.mixes.len() + 1;
         if n == 1 {
@@ -559,10 +765,7 @@ impl App {
         match self.focus {
             Focus::Mixes => {
                 if self.row(Focus::Mixes) >= self.setup.mixes.len() {
-                    self.dialog = Some(Dialog::NewMix {
-                        name: self.next_mix_name(),
-                        template: 0,
-                    });
+                    self.open_new_mix();
                 } else {
                     self.focus = Focus::Sources;
                 }
@@ -902,6 +1105,10 @@ impl App {
         self.changed();
     }
 
+    fn on_level_row(&self) -> bool {
+        matches!(self.selected_item_row(), Some((Row::Level(_), _)))
+    }
+
     fn on_balance_row(&self) -> bool {
         matches!(self.selected_item_row(), Some((Row::Balance(_), _)))
     }
@@ -1175,41 +1382,118 @@ impl App {
                 }
                 _ => keep(self, Dialog::AddOutput { outputs, sel }),
             },
-            Dialog::NewMix { mut name, template } => match k.code {
-                KeyCode::Esc => {}
-                KeyCode::Up => keep(
+            Dialog::NewMix {
+                mut name,
+                mut mic,
+                mut devices,
+                mut row,
+            } => {
+                match k.code {
+                    KeyCode::Esc => return,
+                    KeyCode::Up | KeyCode::BackTab => row = row.saturating_sub(1),
+                    KeyCode::Down | KeyCode::Tab => row = (row + 1).min(4),
+                    KeyCode::Char(' ') if row > 0 => match row {
+                        1 => mic = false,
+                        2 => mic = true,
+                        3 => devices = false,
+                        _ => devices = true,
+                    },
+                    KeyCode::Backspace => {
+                        name.pop();
+                    }
+                    KeyCode::Enter if !name.trim().is_empty() => {
+                        return self.new_mix(name.trim(), mic, devices);
+                    }
+                    KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+                        if name.chars().count() < 30 {
+                            name.push(c);
+                        }
+                        row = 0;
+                    }
+                    _ => {}
+                }
+                keep(
                     self,
                     Dialog::NewMix {
                         name,
-                        template: template.saturating_sub(1),
+                        mic,
+                        devices,
+                        row,
                     },
-                ),
-                KeyCode::Down | KeyCode::Tab => keep(
-                    self,
-                    Dialog::NewMix {
-                        name,
-                        template: (template + 1).min(TEMPLATES.len() - 1),
-                    },
-                ),
-                KeyCode::Backspace => {
-                    name.pop();
-                    keep(self, Dialog::NewMix { name, template })
-                }
-                KeyCode::Enter => {
-                    if name.trim().is_empty() {
-                        keep(self, Dialog::NewMix { name, template });
-                    } else {
-                        self.new_mix(name.trim(), template);
-                    }
-                }
-                KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
-                    if name.chars().count() < 30 {
-                        name.push(c);
-                    }
-                    keep(self, Dialog::NewMix { name, template })
-                }
-                _ => keep(self, Dialog::NewMix { name, template }),
+                );
+            }
+            Dialog::SwitchKind { yes } => match button(&k, yes) {
+                Answer::Yes => self.switch_kind(),
+                Answer::No => {}
+                Answer::Pick(yes) => keep(self, Dialog::SwitchKind { yes }),
             },
+            Dialog::Route {
+                src,
+                item,
+                mut sel,
+                mut sides,
+                before,
+            } => {
+                let pairs = self.current().map_or(1, |m| m.pairs);
+                let lines: Vec<RouteLine> = route_lines(pairs, sides)
+                    .into_iter()
+                    .filter(|l| l.pickable())
+                    .collect();
+                sel = sel.min(lines.len().saturating_sub(1));
+                let here = lines.get(sel).copied();
+                match (k.code, here) {
+                    (KeyCode::Esc, _) => {
+                        if let Some((st, name)) = self.strip_at(src, item)
+                            && (st.left.clone(), st.right.clone()) != before
+                        {
+                            (st.left, st.right) = before;
+                            let verb = if src { "goes to" } else { "hears" };
+                            let t = format!("{name} {verb} {} again", st.route_text());
+                            self.say(t, "");
+                            self.changed();
+                        }
+                        return;
+                    }
+                    (KeyCode::Char('q'), _) => return,
+                    (KeyCode::Up | KeyCode::Char('k'), _) => sel = sel.saturating_sub(1),
+                    (KeyCode::Down | KeyCode::Char('j'), _) => {
+                        sel = (sel + 1).min(lines.len().saturating_sub(1))
+                    }
+                    (KeyCode::Char(' ') | KeyCode::Enter, Some(RouteLine::Switch)) => {
+                        sides = !sides;
+                        sel = 0;
+                    }
+                    (KeyCode::Char(' ') | KeyCode::Enter, Some(RouteLine::AddPair)) => {
+                        let before = self.current().map_or(0, |m| m.pairs);
+                        self.add_pair();
+                        if let Some(m) = self.current()
+                            && m.pairs > before
+                        {
+                            let (a, b) = (m.pairs * 2 - 1, m.pairs * 2);
+                            let name = m.name.clone();
+                            self.say(
+                                format!("Added channels {a} {b} to {name}"),
+                                "space ticks them",
+                            );
+                        }
+                        // The cursor goes to the new pair, ready to tick.
+                        sel = self.current().map_or(0, |m| m.pairs as usize - 1);
+                    }
+                    (KeyCode::Char(' '), Some(l)) => self.tick_route(src, item, l),
+                    (KeyCode::Enter, _) => return,
+                    _ => {}
+                }
+                keep(
+                    self,
+                    Dialog::Route {
+                        src,
+                        item,
+                        sel,
+                        sides,
+                        before,
+                    },
+                );
+            }
             Dialog::Rename { mut name } => match k.code {
                 KeyCode::Esc => {}
                 KeyCode::Backspace => {
@@ -1235,6 +1519,73 @@ impl App {
                 _ => keep(self, Dialog::Rename { name }),
             },
         }
+    }
+
+    /// Space on a pair or a channel in the channel list.
+    fn tick_route(&mut self, src: bool, item: usize, line: RouteLine) {
+        let Some((st, name)) = self.strip_at(src, item) else {
+            return;
+        };
+        match line {
+            RouteLine::Pair(p) => st.toggle_pair(p),
+            RouteLine::Side(right, ch) => st.toggle_side(right, ch),
+            _ => return,
+        }
+        let verb = if src { "goes to" } else { "hears" };
+        let t = format!("{name} {verb} {}", st.route_text());
+        let hint = if src {
+            self.unheard_hint(item)
+        } else {
+            String::new()
+        };
+        self.say(t, hint);
+        self.changed();
+        self.check_feedback();
+    }
+
+    /// Apps using a mix right now: playing into an output, or recording
+    /// from a mic. They lose it when the mix is made again.
+    pub fn mix_users(&self, m: &Mix) -> Vec<String> {
+        let g = &self.snap.graph;
+        let Some(node) = g.node_by_name(&m.node_name()) else {
+            return vec![];
+        };
+        let mut v: Vec<String> = vec![];
+        for l in g.links.values() {
+            let other = if l.in_node == node.id {
+                l.out_node
+            } else if l.out_node == node.id {
+                l.in_node
+            } else {
+                continue;
+            };
+            let Some(n) = g.nodes.get(&other) else {
+                continue;
+            };
+            if n.ours || n.tsunagi || !n.class.starts_with("Stream/") {
+                continue;
+            }
+            let name = n.label().to_string();
+            if !v.contains(&name) {
+                v.push(name);
+            }
+        }
+        v.sort();
+        v
+    }
+
+    fn switch_kind(&mut self) {
+        let Some(m) = self.current_mut() else { return };
+        m.kind = match m.kind {
+            MixKind::Output => MixKind::Mic,
+            MixKind::Mic => MixKind::Output,
+        };
+        let (name, mic) = (m.name.clone(), m.kind == MixKind::Mic);
+        self.say(
+            format!("{name} is {} now", if mic { "a mic" } else { "an output" }),
+            "apps that used it need to pick it again",
+        );
+        self.changed();
     }
 
     /// Space in the pair list: a source goes into the pair or comes out,
@@ -1295,46 +1646,42 @@ impl App {
         self.check_feedback();
     }
 
-    pub fn new_mix(&mut self, name: &str, template: usize) {
-        let id = self.setup.new_mix_id(name);
+    /// The default mic, or the default speakers or headphones, that
+    /// "your devices" would add. None when there isn't one.
+    pub fn your_device(&self, mic: bool) -> Option<&Node> {
         let g = &self.snap.graph;
-        let mut m = match template {
-            1 => {
-                let mut m = Mix::new(name, &id, MixKind::Mic);
-                let mic = g
-                    .default_source
-                    .as_ref()
-                    .and_then(|n| g.node_by_name(n))
-                    .filter(|n| !n.name.starts_with(setup::NODE_PREFIX));
-                if let Some(n) = mic {
-                    m.add_source(Source::new(n.label(), &n.name, MatchBy::Device));
-                }
-                m
-            }
-            0 => {
-                let mut m = Mix::new(name, &id, MixKind::Output);
-                let out = g
-                    .default_sink
-                    .as_ref()
-                    .and_then(|n| g.node_by_name(n))
-                    .filter(|n| !n.name.starts_with(setup::NODE_PREFIX));
-                if let Some(n) = out {
-                    m.add_listen(Listen::new(n.label(), &n.name));
-                }
-                m
-            }
-            _ => Mix::new(name, &id, MixKind::Output),
+        let name = if mic {
+            g.default_source.as_ref()
+        } else {
+            g.default_sink.as_ref()
         };
+        name.and_then(|n| g.node_by_name(n))
+            .filter(|n| !n.name.starts_with(setup::NODE_PREFIX))
+    }
+
+    /// Makes a mix. An output with your devices is heard on your speakers
+    /// or headphones; a mic with your devices has your mic in it.
+    pub fn new_mix(&mut self, name: &str, mic: bool, devices: bool) {
+        let id = self.setup.new_mix_id(name);
+        let kind = if mic { MixKind::Mic } else { MixKind::Output };
+        let mut m = Mix::new(name, &id, kind);
+        if devices && let Some(n) = self.your_device(mic) {
+            if mic {
+                m.add_source(Source::new(n.label(), &n.name, MatchBy::Device));
+            } else {
+                m.add_listen(Listen::new(n.label(), &n.name));
+            }
+        }
         m.on = true;
         self.setup.mixes.push(m);
         let i = self.setup.mixes.len() - 1;
         self.select_mix(i);
         self.cur[Focus::Mixes.index()] = i;
         self.focus = Focus::Sources;
-        let hint = match template {
-            1 => "Calls can pick it as their mic. Press a to add music.",
-            0 => "Press a to add apps. Apps can also pick it as their output.",
-            _ => "Press a to add a source.",
+        let hint = match (mic, devices) {
+            (true, true) => "Calls can pick it as their mic. Press a to add music.",
+            (true, false) => "Press a to add a source. Calls can pick it as their mic.",
+            (false, _) => "Press a to add apps. Apps can also pick it as their output.",
         };
         self.say(format!("Made {name}"), hint);
         self.changed();

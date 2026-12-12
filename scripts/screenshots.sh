@@ -57,7 +57,9 @@ sleep 2
 shot main
 keys Tab Enter
 shot opened
-keys Escape i
+keys Escape Right Enter
+shot channels
+keys Escape Escape i
 shot details
 keys i Tab Tab Tab Down
 shot mic-mix

@@ -30,7 +30,24 @@ fn print_screens() {
         Dialog::Reset { yes: false },
         Dialog::NewMix {
             name: "Podcast".into(),
-            template: 1,
+            mic: true,
+            devices: true,
+            row: 2,
+        },
+        Dialog::SwitchKind { yes: false },
+        Dialog::Route {
+            src: true,
+            item: 0,
+            sel: 0,
+            sides: false,
+            before: (vec![1], vec![2]),
+        },
+        Dialog::Route {
+            src: false,
+            item: 0,
+            sel: 2,
+            sides: true,
+            before: (vec![1], vec![2]),
         },
     ] {
         app.dialog = Some(d);

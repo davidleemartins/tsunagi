@@ -217,7 +217,7 @@ fn reset_deletes_the_file_and_drops_a_waiting_save() {
 #[test]
 fn delete_mix_from_the_keys() {
     let mut app = sample();
-    app.new_mix("Call Mic", 1);
+    app.new_mix("Call Mic", true, true);
     assert_eq!(app.setup.mixes.len(), 2);
     assert_eq!(app.mix, 1);
     app.focus = Focus::Mixes;
@@ -367,4 +367,217 @@ fn quiet_meters_dont_ask_for_a_redraw() {
     app.last_push = Instant::now() - Duration::from_millis(200);
     assert!(app.on_levels(HashMap::new()));
     assert!(app.levels.is_empty());
+}
+
+#[test]
+fn right_goes_onto_the_channels_then_on() {
+    let mut app = sample();
+    app.focus = Focus::Sources;
+    app.cur[Focus::Sources.index()] = 1; // USB Mic
+    press(&mut app, Kc::Right);
+    assert_eq!(app.focus, Focus::Sources);
+    assert!(app.on_chan());
+    assert_eq!(app.status.0, "USB Mic goes to 3 4");
+    // ↑ keeps the cursor on the channels of the row above.
+    press(&mut app, Kc::Up);
+    assert!(app.on_chan());
+    // x does nothing there: it would take the whole source off.
+    press(&mut app, Kc::Char('x'));
+    assert_eq!(app.setup.mixes[0].sources.len(), 2);
+    // Number keys still work on the channels.
+    press(&mut app, Kc::Char('3'));
+    assert_eq!(app.setup.mixes[0].sources[0].strip.left, vec![1, 3]);
+    press(&mut app, Kc::Left);
+    assert!(!app.on_chan());
+    assert_eq!(app.focus, Focus::Sources);
+    press(&mut app, Kc::Right);
+    press(&mut app, Kc::Right);
+    assert_eq!(app.focus, Focus::Channels);
+    // ← from Channels lands on the channels of the source.
+    press(&mut app, Kc::Left);
+    assert_eq!(app.focus, Focus::Sources);
+    assert!(app.on_chan());
+    // Tab jumps straight across.
+    press(&mut app, Kc::Tab);
+    assert_eq!(app.focus, Focus::Channels);
+    assert!(!app.chan);
+}
+
+#[test]
+fn enter_on_the_channels_opens_the_list() {
+    let mut app = sample();
+    app.focus = Focus::Sources;
+    app.cur[Focus::Sources.index()] = 1; // USB Mic on 3 4
+    press(&mut app, Kc::Right);
+    press(&mut app, Kc::Enter);
+    assert_eq!(
+        app.dialog,
+        Some(Dialog::Route {
+            src: true,
+            item: 1,
+            sel: 1,
+            sides: false,
+            before: (vec![3], vec![4]),
+        })
+    );
+    let t = crate::ui::draw::draw(&app, 116, 29).text();
+    assert!(t.contains("USB Mic goes to"), "{t}");
+    assert!(t.contains("[✓] 3 4"), "{t}");
+    assert!(t.contains("only this"), "{t}");
+    assert!(t.contains("also Firefox"), "{t}");
+    // Tick 1 2 too, then esc puts it back.
+    press(&mut app, Kc::Up);
+    press(&mut app, Kc::Char(' '));
+    assert_eq!(app.setup.mixes[0].sources[1].strip.left, vec![1, 3]);
+    press(&mut app, Kc::Esc);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.setup.mixes[0].sources[1].strip.left, vec![3]);
+    assert_eq!(app.status.0, "USB Mic goes to 3 4 again");
+    // Tick and ⏎ keeps it.
+    press(&mut app, Kc::Enter);
+    press(&mut app, Kc::Up);
+    press(&mut app, Kc::Char(' '));
+    press(&mut app, Kc::Enter);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.setup.mixes[0].sources[1].strip.left, vec![1, 3]);
+    assert!(app.save_at.is_some());
+}
+
+#[test]
+fn the_list_adds_pairs_and_does_sides() {
+    let mut app = sample();
+    app.focus = Focus::Sources;
+    press(&mut app, Kc::Right);
+    press(&mut app, Kc::Enter); // Firefox, on 1 2
+    // Lines: 1 2, 3 4, + add a pair, Left and right…
+    for _ in 0..2 {
+        press(&mut app, Kc::Down);
+    }
+    press(&mut app, Kc::Char(' '));
+    assert_eq!(app.setup.mixes[0].pairs, 3);
+    assert!(matches!(app.dialog, Some(Dialog::Route { sel: 2, .. })));
+    press(&mut app, Kc::Char(' ')); // tick the new 5 6
+    assert_eq!(app.setup.mixes[0].sources[0].strip.left, vec![1, 5]);
+    // Switch to sides: left 1 3 5, right 2 4 6, then back.
+    for _ in 0..3 {
+        press(&mut app, Kc::Down);
+    }
+    press(&mut app, Kc::Enter);
+    assert!(matches!(
+        app.dialog,
+        Some(Dialog::Route {
+            sides: true,
+            sel: 0,
+            ..
+        })
+    ));
+    press(&mut app, Kc::Char(' ')); // left 1 off
+    assert_eq!(app.setup.mixes[0].sources[0].strip.left, vec![5]);
+    for _ in 0..3 {
+        press(&mut app, Kc::Down);
+    }
+    press(&mut app, Kc::Char(' ')); // right 2 off
+    assert_eq!(app.setup.mixes[0].sources[0].strip.right, vec![6]);
+    let t = crate::ui::draw::draw(&app, 80, 24).text();
+    assert!(t.contains("LEFT GOES TO"), "{t}");
+    assert!(t.contains("Back to pairs"), "{t}");
+}
+
+#[test]
+fn outputs_pick_channels_from_the_hears_line() {
+    let mut app = sample();
+    app.focus = Focus::Listen;
+    press(&mut app, Kc::Right);
+    assert!(app.on_chan());
+    assert_eq!(app.status.0, "Headphones hears 1 2 · 3 4");
+    press(&mut app, Kc::Enter);
+    let t = crate::ui::draw::draw(&app, 116, 29).text();
+    assert!(t.contains("Headphones hears"), "{t}");
+    assert!(t.contains("Firefox"), "{t}");
+    // An opened output has no hears line, so → goes on to the next column.
+    app.dialog = None;
+    app.chan = false;
+    app.open_listen = Some(0);
+    press(&mut app, Kc::Right);
+    assert_eq!(app.focus, Focus::Mixes);
+}
+
+#[test]
+fn arrows_move_the_volume_slider() {
+    let mut app = sample();
+    app.focus = Focus::Sources;
+    app.open_source = Some(1);
+    app.cur[Focus::Sources.index()] = 2; // USB Mic's volume line
+    press(&mut app, Kc::Right);
+    assert_eq!(app.setup.mixes[0].sources[1].strip.volume, 90);
+    press_mod(&mut app, Kc::Left, crossterm::event::KeyModifiers::SHIFT);
+    assert_eq!(app.setup.mixes[0].sources[1].strip.volume, 89);
+    press(&mut app, Kc::Char('-'));
+    assert_eq!(app.setup.mixes[0].sources[1].strip.volume, 84);
+    assert_eq!(app.focus, Focus::Sources);
+    let t = crate::ui::draw::draw(&app, 116, 29).text();
+    assert!(t.contains('●') && t.contains("84%"), "{t}");
+}
+
+#[test]
+fn new_mix_asks_output_or_mic_and_what_to_start_with() {
+    let mut app = sample();
+    app.snap.graph.default_sink = Some("hp".into());
+    app.snap
+        .graph
+        .nodes
+        .insert(5, node(5, "alsa_input.usb", "Audio/Source", "USB Mic"));
+    app.snap.graph.default_source = Some("alsa_input.usb".into());
+    // A mic that starts empty: not possible before.
+    press(&mut app, Kc::Char('n'));
+    press(&mut app, Kc::Down);
+    press(&mut app, Kc::Down);
+    press(&mut app, Kc::Char(' ')); // a mic
+    press(&mut app, Kc::Down);
+    press(&mut app, Kc::Char(' ')); // nothing
+    let t = crate::ui::draw::draw(&app, 116, 29).text();
+    assert!(t.contains("your mic, USB Mic, goes into it"), "{t}");
+    press(&mut app, Kc::Enter);
+    let m = app.current().unwrap();
+    assert_eq!(m.kind, MixKind::Mic);
+    assert!(m.sources.is_empty() && m.listen.is_empty());
+    // The default: an output heard on your speakers.
+    press(&mut app, Kc::Char('n'));
+    press(&mut app, Kc::Enter);
+    let m = app.current().unwrap();
+    assert_eq!(m.kind, MixKind::Output);
+    assert_eq!(m.listen[0].output, "hp");
+    // A mic with your devices has your mic in it.
+    app.new_mix("Calls", true, true);
+    let m = app.current().unwrap();
+    assert_eq!(m.sources[0].match_name, "alsa_input.usb");
+    // Typing a space in the name works on the name line.
+    press(&mut app, Kc::Char('n'));
+    if let Some(Dialog::NewMix { name, .. }) = &mut app.dialog {
+        name.clear();
+    }
+    for c in "My Mix".chars() {
+        press(&mut app, Kc::Char(c));
+    }
+    assert!(matches!(&app.dialog, Some(Dialog::NewMix { name, .. }) if name == "My Mix"));
+}
+
+#[test]
+fn s_switches_output_and_mic_in_details() {
+    let mut app = sample();
+    press(&mut app, Kc::Char('s'));
+    assert!(app.dialog.is_none());
+    assert!(app.status.0.starts_with("s switches"));
+    app.details = true;
+    press(&mut app, Kc::Char('s'));
+    assert_eq!(app.dialog, Some(Dialog::SwitchKind { yes: false }));
+    let t = crate::ui::draw::draw(&app, 116, 29).text();
+    assert!(t.contains("Make Stream Mix a mic?"), "{t}");
+    press(&mut app, Kc::Enter); // Cancel is picked first
+    assert_eq!(app.setup.mixes[0].kind, MixKind::Output);
+    press(&mut app, Kc::Char('s'));
+    press(&mut app, Kc::Char('y'));
+    assert_eq!(app.setup.mixes[0].kind, MixKind::Mic);
+    assert_eq!(app.status.0, "Stream Mix is a mic now");
+    assert!(app.apply);
 }

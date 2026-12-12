@@ -24,7 +24,8 @@ fn wide_screen_draws_all_columns() {
 fn narrow_and_tiny_screens() {
     let app = sample();
     let t = draw(&app, 80, 24).text();
-    assert!(t.contains("SOURCES"), "{t}");
+    assert!(t.contains("GOES INTO IT"), "{t}");
+    assert!(t.contains("Stream Mix · output"), "{t}");
     assert!(t.contains("1 in"), "{t}");
     let t = draw(&app, 50, 10).text();
     assert!(t.contains("bigger"), "{t}");
@@ -52,7 +53,24 @@ fn dialogs_fit() {
         Dialog::Pair { pair: 1, sel: 0 },
         Dialog::NewMix {
             name: "Podcast".into(),
-            template: 1,
+            mic: true,
+            devices: true,
+            row: 2,
+        },
+        Dialog::SwitchKind { yes: false },
+        Dialog::Route {
+            src: true,
+            item: 0,
+            sel: 0,
+            sides: false,
+            before: (vec![1], vec![2]),
+        },
+        Dialog::Route {
+            src: false,
+            item: 0,
+            sel: 2,
+            sides: true,
+            before: (vec![1], vec![2]),
         },
     ] {
         app.dialog = Some(d);
@@ -135,7 +153,7 @@ fn opened_row_shows_volume_and_balance() {
         ]
     );
     let t = draw(&app, 116, 29).text();
-    assert!(t.contains("85%  m not muted  o on"), "{t}");
+    assert!(t.contains("85%  m mute  o on"), "{t}");
     assert!(t.contains("L ────●──── R  middle"), "{t}");
     // Balance row: → moves right, shift → by 1, b back to the middle.
     app.cur[Focus::Sources.index()] = 3;

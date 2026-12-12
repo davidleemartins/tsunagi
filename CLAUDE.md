@@ -51,7 +51,7 @@ WirePlumber 0.4.17, with made-up devices. Nothing has run on real sound hardware
 - **Stage 4 (extras):** mic mixes, per-source volume and mute (loopbacks) and meters are done
   and tested headless. Google Meet and real mics are not tested.
 - **Stage 5 (releases):** README, `RELEASE_NOTES.md`, `.github/workflows/ci.yml` and
-  `release.yml` are in. v0.1.0 to v0.1.4 are out as pre-releases.
+  `release.yml` are in. v0.1.0 to v0.1.5 are out as pre-releases.
 - **Separate tracks (David picked a switch per mix):** `separate_tracks` on a mix, off by
   default, `t` in the details view, saved only when on. Off: pairs past `1 2` are named
   `AUX2`, `AUX3`…, so stereo apps (calls) hear only `1 2`, and a recorder only gets 3 4 and up
@@ -87,11 +87,24 @@ WirePlumber 0.4.17, with made-up devices. Nothing has run on real sound hardware
   (`App::save_at`, `save_if_due`, `save_now` on close; reset drops a waiting save). The
   main loop draws only after a key, resize, PipeWire news, a save or meters that moved.
 
+- **New mix, channel picking and volume slider (Dec 12, v0.1.5):** New mix asks output or
+  mic and "your devices" or empty (`Dialog::NewMix`, `App::new_mix(name, mic, devices)`,
+  `your_device`); no presets any more. One heading, GOES INTO IT; the title shows
+  `· output` / `· mic`. `s` in the details switches kind (`Dialog::SwitchKind`, names apps
+  using it via `mix_users`); the engine remakes the node because the kind is part of
+  `MixShape`. `→` on a source name, or on an output's hears line, puts the cursor on its
+  channels (`App::chan`, `on_chan`); `⏎` there opens `Dialog::Route` (pairs, add a pair,
+  left and right on their own; esc puts the old channels back, an added pair stays). The
+  opened row's volume line is a slider (`level_line`), lined up with balance; `←` `→` 5%,
+  shift 1%. Tried in tmux against the test PipeWire: wiring and save file follow the list,
+  esc restores, a mic mix with your devices gets the default mic, `s` turns
+  `Audio/Source/Virtual` into `Audio/Sink`, 80×24 works, nothing left after quit.
+
 ### Tested in the cloud, and how
 
 - `cargo test`: unit tests for the setup file, matching, link planning, the engine's
   changes (`src/changes.rs`), keys (`src/ui/tests.rs`) and the screen drawing at wide,
-  narrow and tiny sizes (`src/ui/draw/tests.rs`). 62 tests.
+  narrow and tiny sizes (`src/ui/draw/tests.rs`). 69 tests.
 - `scripts/headless-check.sh` (also runs in CI): starts a throwaway PipeWire with
   `scripts/pw-headless.sh`, plays a fake Firefox, runs `tsunagi --headless` with
   `docs/demo/setup.toml`, and checks: both mixes made, Firefox and the USB Mic wired to the

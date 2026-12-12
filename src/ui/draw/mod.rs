@@ -2,7 +2,7 @@
 //! comes from the App, so the screen can be drawn in tests.
 
 use super::canvas::{Bg, Canvas, K};
-use super::{App, Dialog, Focus, Row, TEMPLATES};
+use super::{App, Dialog, Focus, RouteLine, Row, feeds_pair, route_lines};
 use crate::graph::{self, Dir, Graph, Node, Side};
 use crate::setup::{Listen, MatchBy, Mix, MixKind, Sides, Source};
 
@@ -237,7 +237,7 @@ pub fn draw(app: &App, w: u16, h: u16) -> Canvas {
         mix_tabs(&mut c, app, &l);
     }
     if let Some(m) = app.current() {
-        headings(&mut c, app, &l, m);
+        headings(&mut c, app, &l);
         if app.details && l.wide {
             details(&mut c, app, &l, m);
         } else {
@@ -291,10 +291,17 @@ fn frame(c: &mut Canvas, app: &App, l: &Lay) {
     x += c.put(x, 0, &format!(" {TITLE} "), K::Title);
     if let Some(m) = app.current() {
         x += c.put(x, 0, "─", K::Dim);
-        let n = c.put_fit(x, 0, &format!(" {} ", m.name), w - x - 26, K::Plain);
-        if !m.on {
-            c.put(x + n, 0, "(off) ", K::Dim);
-        }
+        let kind = if m.kind == MixKind::Mic {
+            "· mic "
+        } else {
+            "· output "
+        };
+        let off = if m.on { "" } else { "(off) " };
+        // Leave room for the kind, (off) and "● setup saved" on the right.
+        let room = w - x - 18 - (kind.chars().count() + off.chars().count()) as i32;
+        let mut n = c.put_fit(x, 0, &format!(" {} ", m.name), room, K::Plain);
+        n += c.put(x + n, 0, kind, K::Dim);
+        c.put(x + n, 0, off, K::Dim);
     }
     let (txt, k) = match &app.saved {
         Ok(()) => (" ● setup saved ", K::On),

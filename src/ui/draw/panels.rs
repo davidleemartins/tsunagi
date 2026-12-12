@@ -104,6 +104,11 @@ pub(super) fn mix_details(c: &mut Canvas, app: &App, m: &Mix, mut y: i32, bottom
     }
     y += 1;
     if y <= bottom {
+        c.put(2, y, "s", K::Key);
+        c.put(5, y, "output or mic", K::Dim);
+    }
+    y += 1;
+    if y <= bottom {
         c.put(2, y, "i", K::Key);
         c.put(5, y, "hide details", K::Dim);
     }
@@ -148,19 +153,10 @@ pub(super) fn mix_tabs(c: &mut Canvas, app: &App, l: &Lay) {
     }
 }
 
-pub(super) fn headings(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
+pub(super) fn headings(c: &mut Canvas, app: &App, l: &Lay) {
     let k = |f: Focus| if app.focus == f { K::Title } else { K::Head };
     let x0 = l.sx + 1;
-    c.put(
-        x0,
-        l.hy,
-        if m.kind == MixKind::Mic {
-            "GOES INTO THE MIC"
-        } else {
-            "SOURCES"
-        },
-        k(Focus::Sources),
-    );
+    c.put(x0, l.hy, "GOES INTO IT", k(Focus::Sources));
     if !(app.details && l.wide) {
         c.put(l.cx, l.hy, "CHANNELS", k(Focus::Channels));
         c.put(l.mx + 1, l.hy, "LISTEN ON", k(Focus::Listen));
@@ -255,6 +251,14 @@ pub(super) fn sources(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) -> i32 {
                 source_line(c, app, l, &k, m, i, src, y);
                 if dim_all || !src.strip.on {
                     c.dim(l.sx, y, l.sw + 1);
+                }
+                if selected && app.on_chan() {
+                    // The cursor is on "→ 3 4": the row goes quiet and the
+                    // channels light up.
+                    c.bg(l.sx, y, l.sw + 1, Bg::Cur);
+                    let n = (src.strip.route_text().chars().count() as i32).min(k.route_w);
+                    let w = (n + 4).min(l.sx + l.sw + 1 - (k.arrow - 1));
+                    c.bg(k.arrow - 1, y, w, Bg::Sel);
                 }
                 y += 1;
                 if app.open_source != Some(i) {
@@ -525,7 +529,12 @@ pub(super) fn listen(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
                     } else {
                         "not plugged in".into()
                     };
-                    c.put_fit(l.mx + 6, y, &t, vx - l.mx - 7, K::Dim);
+                    let n = c.put_fit(l.mx + 6, y, &t, vx - l.mx - 7, K::Dim);
+                    if selected && app.on_chan() {
+                        c.bg(l.mx, y - 1, l.mw + 1, Bg::Cur);
+                        c.bg(l.mx, y, l.mw + 1, Bg::Cur);
+                        c.bg(l.mx + 5, y, n + 2, Bg::Sel);
+                    }
                     if o.strip.mute {
                         c.put(vx, y, "mute", K::Bad);
                     } else {
@@ -600,15 +609,21 @@ pub(super) fn level_line(
     mute: bool,
     on: bool,
 ) {
-    let bar_w = (maxw - 28).clamp(3, 10);
-    let filled = ((volume.min(100) as i32 * bar_w + 50) / 100).min(bar_w);
-    let mut bar = "█".repeat(filled as usize);
-    bar += &"░".repeat((bar_w - filled) as usize);
+    // A slider like the balance line under it: the filled part is the
+    // volume, the dot is where it is. Past 100% the dot stays at the end.
+    // Same start and width as the balance track, so the two line up.
+    let w = if maxw >= 40 { 11 } else { 9 };
+    let pos = (volume.min(100) as i32 * (w - 1) + 50) / 100;
+    let filled: String = (0..pos).map(|_| '━').collect();
+    let rest: String = (pos + 1..w).map(|_| '─').collect();
     let s = |t: &str, k: K| (t.to_string(), k);
     let groups = [
         vec![
-            s("- +", K::Key),
-            (format!(" {bar}"), if mute { K::Dim } else { K::On }),
+            s("←→", K::Key),
+            s("   ", K::Plain),
+            (filled, if mute { K::Dim } else { K::On }),
+            s("●", K::Plain),
+            (rest, K::Dim),
             (format!(" {volume:>3}%"), K::Plain),
         ],
         vec![
@@ -616,7 +631,7 @@ pub(super) fn level_line(
             if mute {
                 s(" muted", K::Bad)
             } else {
-                s(" not muted", K::Dim)
+                s(" mute", K::Dim)
             },
         ],
         vec![
