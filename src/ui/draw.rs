@@ -1849,69 +1849,6 @@ fn pick_box(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::{Graph, Port};
-    use crate::setup::{Setup, Source};
-    use std::path::PathBuf;
-
-    fn node(id: u32, name: &str, class: &str, desc: &str) -> Node {
-        Node {
-            id,
-            name: name.into(),
-            class: class.into(),
-            description: desc.into(),
-            ..Default::default()
-        }
-    }
-
-    pub fn sample_for_look() -> App {
-        sample()
-    }
-
-    fn sample() -> App {
-        let mut setup = Setup::default();
-        let mut m = Mix::new("Stream Mix", "stream_mix", MixKind::Output);
-        m.on = true;
-        m.pairs = 2;
-        m.add_source(Source::new("Firefox", "Firefox", MatchBy::App));
-        let mut mic = Source::new("USB Mic", "alsa_input.usb", MatchBy::Device);
-        mic.strip.left = vec![3];
-        mic.strip.right = vec![4];
-        mic.strip.volume = 85;
-        m.add_source(mic);
-        let mut hp = Listen::new("Headphones", "hp");
-        hp.strip.left = vec![1, 3];
-        hp.strip.right = vec![2, 4];
-        hp.strip.volume = 70;
-        m.add_listen(hp);
-        setup.mixes.push(m);
-        let mut app = App::new(setup, PathBuf::from("/nonexistent/setup.toml"));
-        let mut g = Graph::default();
-        g.nodes.insert(1, node(1, "hp", "Audio/Sink", "Headphones"));
-        let mut ff = node(2, "ff", "Stream/Output/Audio", "");
-        ff.app = "Firefox".into();
-        g.nodes.insert(2, ff);
-        for (id, n, ch, dir) in [
-            (10, 1, "FL", Dir::In),
-            (11, 1, "FR", Dir::In),
-            (12, 2, "FL", Dir::Out),
-            (13, 2, "FR", Dir::Out),
-        ] {
-            g.ports.insert(
-                id,
-                Port {
-                    id,
-                    node: n,
-                    dir,
-                    channel: ch.into(),
-                    name: ch.into(),
-                    index: id - 10,
-                    monitor: false,
-                },
-            );
-        }
-        app.snap.graph = g;
-        app
-    }
 
     #[test]
     fn wide_screen_draws_all_columns() {
@@ -1988,18 +1925,7 @@ mod tests {
         assert_eq!(hears_text(&l), "nothing");
     }
 
-    fn press(app: &mut App, code: crossterm::event::KeyCode) {
-        press_mod(app, code, crossterm::event::KeyModifiers::NONE);
-    }
-
-    fn press_mod(
-        app: &mut App,
-        code: crossterm::event::KeyCode,
-        m: crossterm::event::KeyModifiers,
-    ) {
-        app.key(crossterm::event::KeyEvent::new(code, m));
-    }
-
+    use crate::ui::tests::{press, press_mod, sample};
     use crossterm::event::KeyCode as Kc;
 
     #[test]
@@ -2036,28 +1962,6 @@ mod tests {
         press(&mut app, Kc::Right);
         press(&mut app, Kc::Esc);
         assert_eq!(app.setup.mixes.len(), 1);
-    }
-
-    #[test]
-    fn shift_steps_volume_by_one() {
-        let mut app = sample();
-        app.focus = Focus::Sources;
-        app.cur[Focus::Sources.index()] = 0; // Firefox at 100
-        press(&mut app, Kc::Char('-'));
-        assert_eq!(app.setup.mixes[0].sources[0].strip.volume, 95);
-        press(&mut app, Kc::Char('_'));
-        assert_eq!(app.setup.mixes[0].sources[0].strip.volume, 94);
-        press(&mut app, Kc::Char('+'));
-        assert_eq!(app.setup.mixes[0].sources[0].strip.volume, 95);
-        press(&mut app, Kc::Char('='));
-        assert_eq!(app.setup.mixes[0].sources[0].strip.volume, 100);
-        // Terminals that report shift with the plain key.
-        press_mod(
-            &mut app,
-            Kc::Char('-'),
-            crossterm::event::KeyModifiers::SHIFT,
-        );
-        assert_eq!(app.setup.mixes[0].sources[0].strip.volume, 99);
     }
 
     #[test]
@@ -2134,54 +2038,6 @@ mod tests {
     }
 
     #[test]
-    fn sending_to_an_unheard_pair_says_so() {
-        let mut app = sample();
-        app.setup.mixes[0].listen[0].strip.left = vec![1];
-        app.setup.mixes[0].listen[0].strip.right = vec![2];
-        app.focus = Focus::Sources;
-        app.cur[Focus::Sources.index()] = 0;
-        press(&mut app, Kc::Char('3'));
-        assert!(
-            app.status.0.contains("Firefox now goes to 1 2 · 3 4"),
-            "{:?}",
-            app.status
-        );
-        assert!(
-            app.status.1.starts_with("Nothing hears 3 4 yet"),
-            "{:?}",
-            app.status
-        );
-    }
-
-    #[test]
-    fn mic_on_speakers_warns() {
-        let mut app = sample();
-        let mut mic = node(3, "alsa_input.usb", "Audio/Source", "USB Mic");
-        mic.class = "Audio/Source".into();
-        app.snap.graph.nodes.insert(3, mic);
-        // "Headphones" in the name: no warning.
-        assert_eq!(app.feedback_warning(), None);
-        // A name that doesn't say: may feed back.
-        app.snap.graph.nodes.get_mut(&1).unwrap().description = "Built-in Audio".into();
-        app.snap.graph.nodes.get_mut(&1).unwrap().name = "alsa_output.pci".into();
-        app.setup.mixes[0].listen[0].output = "alsa_output.pci".into();
-        let w = app.feedback_warning().unwrap();
-        assert!(w.0.contains("may feed back"), "{w:?}");
-        // Speakers: will feed back.
-        app.snap.graph.nodes.get_mut(&1).unwrap().description = "Desk Speakers".into();
-        let w = app.feedback_warning().unwrap();
-        assert!(w.0.contains("will feed back"), "{w:?}");
-        // The mic on a pair the output doesn't hear: fine.
-        app.setup.mixes[0].listen[0].strip.left = vec![1];
-        app.setup.mixes[0].listen[0].strip.right = vec![2];
-        assert_eq!(app.feedback_warning(), None);
-        // Apps aren't mics.
-        app.setup.mixes[0].listen[0].strip.left = vec![1, 3];
-        app.setup.mixes[0].sources[1].strip.mute = true;
-        assert_eq!(app.feedback_warning(), None);
-    }
-
-    #[test]
     fn footer_follows_the_row() {
         let mut app = sample();
         app.focus = Focus::Sources;
@@ -2199,14 +2055,6 @@ mod tests {
         app.focus = Focus::Channels;
         let t = draw(&app, 116, 29).text();
         assert!(t.contains("⏎ what goes in and who hears it"), "{t}");
-    }
-
-    #[test]
-    fn adding_a_pair_names_its_key() {
-        let mut app = sample();
-        press(&mut app, Kc::Char('c'));
-        assert_eq!(app.status.0, "Added channels 5 6 to Stream Mix");
-        assert!(app.status.1.starts_with("press 5 "), "{:?}", app.status);
     }
 
     #[test]
@@ -2243,7 +2091,7 @@ mod look {
     #[test]
     #[ignore]
     fn print_screens() {
-        let mut app = super::tests::sample_for_look();
+        let mut app = crate::ui::tests::sample();
         for (w, h, details) in [(116, 29, false), (116, 29, true), (80, 24, false)] {
             app.details = details;
             println!("{}", draw(&app, w, h).text());

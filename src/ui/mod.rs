@@ -2,6 +2,8 @@
 
 pub mod canvas;
 pub mod draw;
+#[cfg(test)]
+mod tests;
 
 use crate::engine::{Cmd, Engine, Event, Options, Snapshot};
 use crate::graph::Node;
@@ -16,6 +18,9 @@ use std::time::{Duration, Instant};
 
 /// Apps added to a mic mix start this quiet, so music sits under your voice.
 pub const MIC_MIX_APP_VOLUME: u8 = 30;
+/// How long after the last change the setup file is written. Holding a
+/// volume key then writes the file once, not on every step.
+const SAVE_AFTER: Duration = Duration::from_millis(500);
 /// How many level readings each meter keeps for its little graph.
 const METER_HISTORY: usize = 5;
 
@@ -233,6 +238,8 @@ pub struct App {
     pub dialog: Option<Dialog>,
     pub status: (String, String),
     pub saved: Result<(), String>,
+    /// When the setup file should be written next, if it has changes.
+    save_at: Option<Instant>,
     pub quit: bool,
     /// The setup changed and the engine should hear about it.
     pub apply: bool,
@@ -277,6 +284,7 @@ impl App {
             dialog: None,
             status,
             saved: Ok(()),
+            save_at: None,
             quit: false,
             apply: true,
             fix_defaults: false,
@@ -368,10 +376,25 @@ impl App {
 
     // ----- changes --------------------------------------------------------
 
-    /// Saves the setup and tells the engine. Called after every change.
+    /// Tells the engine right away, and saves the file a moment later.
+    /// Called after every change.
     fn changed(&mut self) {
-        self.saved = setup::save(&self.path, &self.setup);
+        self.save_at = Some(Instant::now() + SAVE_AFTER);
         self.apply = true;
+    }
+
+    /// Writes the setup file once the pause after the last change is over.
+    pub fn save_if_due(&mut self) {
+        if self.save_at.is_some_and(|t| Instant::now() >= t) {
+            self.save_now();
+        }
+    }
+
+    /// Writes the setup file now if it has changes (when closing).
+    pub fn save_now(&mut self) {
+        if self.save_at.take().is_some() {
+            self.saved = setup::save(&self.path, &self.setup);
+        }
     }
 
     fn say(&mut self, main: impl Into<String>, rest: impl Into<String>) {
@@ -1312,6 +1335,8 @@ impl App {
         self.focus = Focus::Mixes;
         self.apply = true;
         self.fix_defaults = true;
+        // A change from just before must not write the file back.
+        self.save_at = None;
         self.saved = match std::fs::remove_file(&self.path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1361,6 +1386,7 @@ pub fn run(path: &Path, opts: Options) -> anyhow::Result<()> {
     }
     let mut terminal = ratatui::init();
     let result = main_loop(&mut terminal, &mut app, &engine);
+    app.save_now();
     let _ = ratatui::try_restore();
     engine.stop();
     result
@@ -1418,6 +1444,7 @@ fn main_loop(
                 Event::Ready { .. } => {}
             }
         }
+        app.save_if_due();
         if app.quit || crate::stop_signal::asked() {
             return Ok(());
         }
