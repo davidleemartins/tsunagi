@@ -258,12 +258,15 @@ pub fn draw(app: &App, w: u16, h: u16) -> Canvas {
     c
 }
 
+/// The name on the top border, with the version it was built from.
+pub const TITLE: &str = concat!("Tsunagi patchbay (v", env!("CARGO_PKG_VERSION"), ")");
+
 fn frame(c: &mut Canvas, app: &App, l: &Lay) {
     let (w, h) = (l.w, l.h);
     c.frame(0, 0, w, h, "", K::Dim);
     // Header: name, mix, and whether the setup is saved.
     let mut x = 2;
-    x += c.put(x, 0, " Tsunagi patchbay ", K::Title);
+    x += c.put(x, 0, &format!(" {TITLE} "), K::Title);
     if let Some(m) = app.current() {
         x += c.put(x, 0, "─", K::Dim);
         let n = c.put_fit(x, 0, &format!(" {} ", m.name), w - x - 26, K::Plain);
@@ -1863,7 +1866,8 @@ mod tests {
     fn wide_screen_draws_all_columns() {
         let app = sample();
         let t = draw(&app, 116, 29).text();
-        assert!(t.contains("Tsunagi patchbay"), "{t}");
+        let title = format!("Tsunagi patchbay (v{})", env!("CARGO_PKG_VERSION"));
+        assert!(t.contains(&title), "{t}");
         assert!(t.contains("Stream Mix"));
         assert!(t.contains("Firefox"));
         assert!(t.contains("USB Mic"));
