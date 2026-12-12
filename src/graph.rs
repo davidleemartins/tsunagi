@@ -338,14 +338,14 @@ pub fn plan(setup: &Setup, g: &Graph, ours: &BTreeSet<(u32, u32)>, wait_for_rout
         link_meter(&mut p, g, &mix_outputs, &meter_name(mix));
 
         for (i, src) in mix.sources.iter().enumerate() {
-            if !src.on {
+            if !src.strip.on {
                 continue;
             }
             let name = source_loop_name(mix, i);
             p.loops.push(LoopSpec {
                 name: name.clone(),
-                volume: side_volumes(src.volume, src.balance),
-                mute: src.mute,
+                volume: side_volumes(src.strip.volume, src.strip.balance),
+                mute: src.strip.mute,
             });
             p.meters.push(source_meter_name(mix, i));
             let (Some(lin), Some(lout)) = (
@@ -388,8 +388,8 @@ pub fn plan(setup: &Setup, g: &Graph, ours: &BTreeSet<(u32, u32)>, wait_for_rout
             link_meter(&mut p, g, &lout_ports, &source_meter_name(mix, i));
             for out in lout_ports {
                 let chans = match out.channel.as_str() {
-                    "FL" => &src.left,
-                    "FR" => &src.right,
+                    "FL" => &src.strip.left,
+                    "FR" => &src.strip.right,
                     _ => continue,
                 };
                 for ch in chans {
@@ -401,14 +401,14 @@ pub fn plan(setup: &Setup, g: &Graph, ours: &BTreeSet<(u32, u32)>, wait_for_rout
         }
 
         for (i, l) in mix.listen.iter().enumerate() {
-            if !l.on {
+            if !l.strip.on {
                 continue;
             }
             let name = listen_loop_name(mix, i);
             p.loops.push(LoopSpec {
                 name: name.clone(),
-                volume: side_volumes(l.volume, l.balance),
-                mute: l.mute,
+                volume: side_volumes(l.strip.volume, l.strip.balance),
+                mute: l.strip.mute,
             });
             let (Some(lin), Some(lout)) = (
                 g.node_by_name(&format!("{name}.in")).filter(|n| n.ours),
@@ -419,12 +419,12 @@ pub fn plan(setup: &Setup, g: &Graph, ours: &BTreeSet<(u32, u32)>, wait_for_rout
             let lin_ports = g.sound_inputs(lin);
             let lin_l = lin_ports.iter().find(|p| p.channel == "FL").map(|p| p.id);
             let lin_r = lin_ports.iter().find(|p| p.channel == "FR").map(|p| p.id);
-            for ch in &l.left {
+            for ch in &l.strip.left {
                 if let (Some(o), Some(t)) = (channel_port(&mix_outputs, *ch), lin_l) {
                     p.links.insert((o, t));
                 }
             }
-            for ch in &l.right {
+            for ch in &l.strip.right {
                 if let (Some(o), Some(t)) = (channel_port(&mix_outputs, *ch), lin_r) {
                     p.links.insert((o, t));
                 }
@@ -600,7 +600,7 @@ mod tests {
         let mut m = Mix::new("Stream", "stream", MixKind::Output);
         m.pairs = 2;
         let mut s = Source::new("Firefox", "Firefox", MatchBy::App);
-        crate::setup::Sides::toggle_pair(&mut s, 2);
+        crate::setup::Sides::toggle_pair(&mut s.strip, 2);
         m.sources.push(s);
         let p = plan(&setup_with(m), &t.g, &BTreeSet::new(), false);
         for x in [(afl, lin.0), (afr, lin.1), (bfl, lin.0), (bfr, lin.1)] {
@@ -660,8 +660,8 @@ mod tests {
         let mut m = Mix::new("Stream", "stream", MixKind::Output);
         m.pairs = 2;
         let mut l = Listen::new("Headphones", "fake_headphones");
-        l.left = vec![1, 3];
-        l.right = vec![2, 4];
+        l.strip.left = vec![1, 3];
+        l.strip.right = vec![2, 4];
         m.listen.push(l);
         let p = plan(&setup_with(m), &t.g, &BTreeSet::new(), false);
         let want: BTreeSet<_> = [
@@ -685,7 +685,7 @@ mod tests {
         t.looper("tsunagi.stream.src0");
         let mut m = Mix::new("Stream", "stream", MixKind::Output);
         let mut s = Source::new("Firefox", "Firefox", MatchBy::App);
-        s.on = false;
+        s.strip.on = false;
         m.sources.push(s);
         let p = plan(&setup_with(m.clone()), &t.g, &BTreeSet::new(), false);
         assert!(p.links.is_empty() && p.loops.is_empty());

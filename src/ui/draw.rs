@@ -129,7 +129,13 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 /// "1 2 and 3 4", from what a Listen on row hears.
 pub fn hears_text(l: &Listen) -> String {
-    let mut chans: Vec<u8> = l.left.iter().chain(l.right.iter()).copied().collect();
+    let mut chans: Vec<u8> = l
+        .strip
+        .left
+        .iter()
+        .chain(l.strip.right.iter())
+        .copied()
+        .collect();
     chans.sort();
     chans.dedup();
     if chans.is_empty() {
@@ -140,8 +146,8 @@ pub fn hears_text(l: &Listen) -> String {
     while i < chans.len() {
         let c = chans[i];
         if c % 2 == 1
-            && l.left.contains(&c)
-            && l.right.contains(&(c + 1))
+            && l.strip.left.contains(&c)
+            && l.strip.right.contains(&(c + 1))
             && chans.get(i + 1) == Some(&(c + 1))
         {
             parts.push(format!("{} {}", c, c + 1));
@@ -180,11 +186,13 @@ fn pair_sources(m: &Mix, pair: u8) -> usize {
     m.sources
         .iter()
         .filter(|s| {
-            s.on && (s
-                .left
-                .iter()
-                .chain(s.right.iter())
-                .any(|c| *c == a || *c == b))
+            s.strip.on
+                && (s
+                    .strip
+                    .left
+                    .iter()
+                    .chain(s.strip.right.iter())
+                    .any(|c| *c == a || *c == b))
         })
         .count()
 }
@@ -479,7 +487,7 @@ fn src_cols(l: &Lay, m: &Mix) -> SrcCols {
     let route_w = m
         .sources
         .iter()
-        .map(|s| s.route_text().chars().count() as i32)
+        .map(|s| s.strip.route_text().chars().count() as i32)
         .max()
         .unwrap_or(0)
         .clamp(3, 14);
@@ -546,7 +554,7 @@ fn sources(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) -> i32 {
                     c.bg(l.sx, y, l.sw + 1, Bg::Sel);
                 }
                 source_line(c, app, l, &k, m, i, src, y);
-                if dim_all || !src.on {
+                if dim_all || !src.strip.on {
                     c.dim(l.sx, y, l.sw + 1);
                 }
                 y += 1;
@@ -566,7 +574,11 @@ fn sources(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) -> i32 {
                     K::Plain,
                 );
                 c.put(k.arrow, y, "→", K::Dim);
-                let side = if right { &src.right } else { &src.left };
+                let side = if right {
+                    &src.strip.right
+                } else {
+                    &src.strip.left
+                };
                 let t = if side.is_empty() {
                     "nothing".to_string()
                 } else {
@@ -575,7 +587,7 @@ fn sources(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) -> i32 {
                         .collect::<Vec<_>>()
                         .join(" ")
                 };
-                put_route(c, k.arrow + 2, y, &t, k.route_w, dim_all || !src.on);
+                put_route(c, k.arrow + 2, y, &t, k.route_w, dim_all || !src.strip.on);
                 y += 1;
                 if right {
                     y += 1;
@@ -587,7 +599,15 @@ fn sources(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) -> i32 {
                     c.bg(l.sx, y, l.sw + 1, Bg::Sel);
                 }
                 let w = l.sx + l.sw - k.name;
-                level_line(c, k.name, y, w, src.volume, src.mute, src.on);
+                level_line(
+                    c,
+                    k.name,
+                    y,
+                    w,
+                    src.strip.volume,
+                    src.strip.mute,
+                    src.strip.on,
+                );
                 y += 1;
             }
             Row::Balance(i) => {
@@ -595,7 +615,7 @@ fn sources(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) -> i32 {
                     c.bg(l.sx, y, l.sw + 1, Bg::Sel);
                 }
                 let w = l.sx + l.sw - k.name;
-                balance_line(c, k.name, y, w, m.sources[i].balance);
+                balance_line(c, k.name, y, w, m.sources[i].strip.balance);
                 y += 1;
             }
             Row::Add => {
@@ -625,8 +645,8 @@ fn source_line(
     c.put(
         l.sx,
         y,
-        if src.on { "[on]" } else { "[off]" },
-        if src.on { K::On } else { K::Dim },
+        if src.strip.on { "[on]" } else { "[off]" },
+        if src.strip.on { K::On } else { K::Dim },
     );
     let playing = !source_nodes(&app.snap.graph, src).is_empty();
     if app.open_source == Some(i) {
@@ -659,13 +679,20 @@ fn source_line(
             }
         }
     }
-    if src.mute {
+    if src.strip.mute {
         c.put(k.vol, y, "mute", K::Bad);
     } else {
-        c.put(k.vol, y, &format!("{:>3}%", src.volume), K::Plain);
+        c.put(k.vol, y, &format!("{:>3}%", src.strip.volume), K::Plain);
     }
     c.put(k.arrow, y, "→", K::Dim);
-    put_route(c, k.arrow + 2, y, &src.route_text(), k.route_w, !src.on);
+    put_route(
+        c,
+        k.arrow + 2,
+        y,
+        &src.strip.route_text(),
+        k.route_w,
+        !src.strip.on,
+    );
     if !playing && k.name_w > 20 {
         let t = if src.by == MatchBy::App {
             "not playing"
@@ -775,8 +802,8 @@ fn listen(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
                 c.put(
                     l.mx,
                     y,
-                    if o.on { "[on]" } else { "[off]" },
-                    if o.on { K::On } else { K::Dim },
+                    if o.strip.on { "[on]" } else { "[off]" },
+                    if o.strip.on { K::On } else { K::Dim },
                 );
                 if app.open_listen == Some(i) {
                     c.put(l.mx + 5, y, "▾", K::Key);
@@ -788,7 +815,7 @@ fn listen(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
                     l.mw - 6,
                     if here { K::Title } else { K::Dim },
                 );
-                let off = !o.on || !m.on;
+                let off = !o.strip.on || !m.on;
                 if off {
                     c.dim(l.mx, y, l.mw + 1);
                 }
@@ -800,10 +827,10 @@ fn listen(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
                         "not plugged in".into()
                     };
                     c.put_fit(l.mx + 6, y, &t, vx - l.mx - 7, K::Dim);
-                    if o.mute {
+                    if o.strip.mute {
                         c.put(vx, y, "mute", K::Bad);
                     } else {
-                        c.put(vx, y, &format!("{:>3}%", o.volume), K::Plain);
+                        c.put(vx, y, &format!("{:>3}%", o.strip.volume), K::Plain);
                     }
                     if off {
                         c.dim(l.mx, y, l.mw + 1);
@@ -814,7 +841,7 @@ fn listen(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
             Row::Side(i, right) => {
                 let o = &m.listen[i];
                 c.put(l.mx + 8, y, if right { "right" } else { "left" }, K::Plain);
-                let side = if right { &o.right } else { &o.left };
+                let side = if right { &o.strip.right } else { &o.strip.left };
                 let t = if side.is_empty() {
                     "hears nothing".to_string()
                 } else {
@@ -834,11 +861,19 @@ fn listen(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
             }
             Row::Level(i) => {
                 let o = &m.listen[i];
-                level_line(c, l.mx + 6, y, l.mw - 6, o.volume, o.mute, o.on);
+                level_line(
+                    c,
+                    l.mx + 6,
+                    y,
+                    l.mw - 6,
+                    o.strip.volume,
+                    o.strip.mute,
+                    o.strip.on,
+                );
                 y += 1;
             }
             Row::Balance(i) => {
-                balance_line(c, l.mx + 6, y, l.mw - 6, m.listen[i].balance);
+                balance_line(c, l.mx + 6, y, l.mw - 6, m.listen[i].strip.balance);
                 y += 1;
             }
             Row::Add => {
@@ -943,12 +978,12 @@ fn mic_summary(c: &mut Canvas, app: &App, l: &Lay, m: &Mix, y: i32) {
     let on: Vec<String> = m
         .sources
         .iter()
-        .filter(|s| s.on && !s.mute)
+        .filter(|s| s.strip.on && !s.strip.mute)
         .map(|s| {
-            if s.volume == 100 {
+            if s.strip.volume == 100 {
                 s.name.clone()
             } else {
-                format!("{} at {}%", s.name, s.volume)
+                format!("{} at {}%", s.name, s.strip.volume)
             }
         })
         .collect();
@@ -968,7 +1003,11 @@ fn mic_summary(c: &mut Canvas, app: &App, l: &Lay, m: &Mix, y: i32) {
     );
     // An app in a mic mix that is also recording: likely a call in a browser.
     let mut yy = y + 3;
-    for s in m.sources.iter().filter(|s| s.on && s.by == MatchBy::App) {
+    for s in m
+        .sources
+        .iter()
+        .filter(|s| s.strip.on && s.by == MatchBy::App)
+    {
         let recording = g.nodes.values().any(|n| {
             !n.ours
                 && n.class == "Stream/Input/Audio"
@@ -1093,8 +1132,8 @@ fn details(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
         c.put(
             l.sx,
             y,
-            if s.on { "[on]" } else { "[off]" },
-            if s.on { K::On } else { K::Dim },
+            if s.strip.on { "[on]" } else { "[off]" },
+            if s.strip.on { K::On } else { K::Dim },
         );
         c.put_fit(l.sx + 6, y, &s.name, 9, K::Title);
         if let Some(t) = meter_text(app, &graph::source_meter_name(m, i), 5) {
@@ -1103,15 +1142,15 @@ fn details(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
         c.put(
             l.sx + 22,
             y,
-            &if s.mute {
+            &if s.strip.mute {
                 "mute".to_string()
             } else {
-                format!("{:>3}%", s.volume)
+                format!("{:>3}%", s.strip.volume)
             },
             K::Plain,
         );
         let _ = k;
-        let off = !s.on || !m.on;
+        let off = !s.strip.on || !m.on;
         if off {
             c.dim(l.sx, y, pdot - l.sx);
         }
@@ -1122,7 +1161,7 @@ fn details(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
             ports.push(PortRow {
                 label,
                 y,
-                chans: chans_for(side, &s.left, &s.right),
+                chans: chans_for(side, &s.strip.left, &s.strip.right),
                 dim: off,
             });
             y += 1;
@@ -1167,12 +1206,17 @@ fn details(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
         c.put(
             l.mx + 5,
             oy,
-            if o.on { "[on]" } else { "[off]" },
-            if o.on { K::On } else { K::Dim },
+            if o.strip.on { "[on]" } else { "[off]" },
+            if o.strip.on { K::On } else { K::Dim },
         );
         c.put_fit(l.mx + 11, oy, &o.name, l.mw - 16, K::Title);
-        c.put(l.mx + l.mw - 4, oy, &format!("{:>3}%", o.volume), K::Plain);
-        let off = !o.on || !m.on;
+        c.put(
+            l.mx + l.mw - 4,
+            oy,
+            &format!("{:>3}%", o.strip.volume),
+            K::Plain,
+        );
+        let off = !o.strip.on || !m.on;
         if off {
             c.dim(l.mx + 5, oy, l.mw - 4);
         }
@@ -1183,7 +1227,7 @@ fn details(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
             outs.push(PortRow {
                 label,
                 y: oy,
-                chans: chans_for(side, &o.left, &o.right),
+                chans: chans_for(side, &o.strip.left, &o.strip.right),
                 dim: off,
             });
             oy += 1;
@@ -1602,8 +1646,12 @@ fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
             }
             for (j, s) in m.sources.iter().enumerate() {
                 lines.push((
-                    format!("{} {}", tick(&s.left, &s.right), s.name),
-                    if s.on { String::new() } else { "off".into() },
+                    format!("{} {}", tick(&s.strip.left, &s.strip.right), s.name),
+                    if s.strip.on {
+                        String::new()
+                    } else {
+                        "off".into()
+                    },
                     K::Plain,
                     j == *sel,
                 ));
@@ -1615,8 +1663,12 @@ fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
             }
             for (j, o) in m.listen.iter().enumerate() {
                 lines.push((
-                    format!("{} {}", tick(&o.left, &o.right), o.name),
-                    if o.on { String::new() } else { "off".into() },
+                    format!("{} {}", tick(&o.strip.left, &o.strip.right), o.name),
+                    if o.strip.on {
+                        String::new()
+                    } else {
+                        "off".into()
+                    },
                     K::Plain,
                     m.sources.len() + j == *sel,
                 ));
@@ -1823,14 +1875,14 @@ mod tests {
         m.sources
             .push(Source::new("Firefox", "Firefox", MatchBy::App));
         let mut mic = Source::new("USB Mic", "alsa_input.usb", MatchBy::Device);
-        mic.left = vec![3];
-        mic.right = vec![4];
-        mic.volume = 85;
+        mic.strip.left = vec![3];
+        mic.strip.right = vec![4];
+        mic.strip.volume = 85;
         m.sources.push(mic);
         let mut hp = Listen::new("Headphones", "hp");
-        hp.left = vec![1, 3];
-        hp.right = vec![2, 4];
-        hp.volume = 70;
+        hp.strip.left = vec![1, 3];
+        hp.strip.right = vec![2, 4];
+        hp.strip.volume = 70;
         m.listen.push(hp);
         setup.mixes.push(m);
         let mut app = App::new(setup, PathBuf::from("/nonexistent/setup.toml"));
@@ -1927,13 +1979,13 @@ mod tests {
     fn hears_reads_like_words() {
         let mut l = Listen::new("x", "y");
         assert_eq!(hears_text(&l), "1 2");
-        l.left = vec![1, 3];
-        l.right = vec![2, 4];
+        l.strip.left = vec![1, 3];
+        l.strip.right = vec![2, 4];
         assert_eq!(hears_text(&l), "1 2 and 3 4");
-        l.right = vec![2];
+        l.strip.right = vec![2];
         assert_eq!(hears_text(&l), "1 2 and 3");
-        l.left.clear();
-        l.right.clear();
+        l.strip.left.clear();
+        l.strip.right.clear();
         assert_eq!(hears_text(&l), "nothing");
     }
 
@@ -1993,20 +2045,20 @@ mod tests {
         app.focus = Focus::Sources;
         app.cur[Focus::Sources.index()] = 0; // Firefox at 100
         press(&mut app, Kc::Char('-'));
-        assert_eq!(app.setup.mixes[0].sources[0].volume, 95);
+        assert_eq!(app.setup.mixes[0].sources[0].strip.volume, 95);
         press(&mut app, Kc::Char('_'));
-        assert_eq!(app.setup.mixes[0].sources[0].volume, 94);
+        assert_eq!(app.setup.mixes[0].sources[0].strip.volume, 94);
         press(&mut app, Kc::Char('+'));
-        assert_eq!(app.setup.mixes[0].sources[0].volume, 95);
+        assert_eq!(app.setup.mixes[0].sources[0].strip.volume, 95);
         press(&mut app, Kc::Char('='));
-        assert_eq!(app.setup.mixes[0].sources[0].volume, 100);
+        assert_eq!(app.setup.mixes[0].sources[0].strip.volume, 100);
         // Terminals that report shift with the plain key.
         press_mod(
             &mut app,
             Kc::Char('-'),
             crossterm::event::KeyModifiers::SHIFT,
         );
-        assert_eq!(app.setup.mixes[0].sources[0].volume, 99);
+        assert_eq!(app.setup.mixes[0].sources[0].strip.volume, 99);
     }
 
     #[test]
@@ -2033,23 +2085,23 @@ mod tests {
         // Balance row: → moves right, shift → by 1, b back to the middle.
         app.cur[Focus::Sources.index()] = 3;
         press(&mut app, Kc::Right);
-        assert_eq!(app.setup.mixes[0].sources[1].balance, 5);
+        assert_eq!(app.setup.mixes[0].sources[1].strip.balance, 5);
         press_mod(&mut app, Kc::Right, crossterm::event::KeyModifiers::SHIFT);
-        assert_eq!(app.setup.mixes[0].sources[1].balance, 6);
+        assert_eq!(app.setup.mixes[0].sources[1].strip.balance, 6);
         assert_eq!(app.focus, Focus::Sources, "arrows don't leave the row");
         let t = draw(&app, 116, 29).text();
         assert!(t.contains("6% right"), "{t}");
         press(&mut app, Kc::Char('b'));
-        assert_eq!(app.setup.mixes[0].sources[1].balance, 0);
+        assert_eq!(app.setup.mixes[0].sources[1].strip.balance, 0);
         for _ in 0..30 {
             press(&mut app, Kc::Left);
         }
-        assert_eq!(app.setup.mixes[0].sources[1].balance, -100);
+        assert_eq!(app.setup.mixes[0].sources[1].strip.balance, -100);
         assert!(draw(&app, 80, 24).text().contains("USB Mic"));
         // m and o work on the volume row.
         app.cur[Focus::Sources.index()] = 2;
         press(&mut app, Kc::Char('m'));
-        assert!(app.setup.mixes[0].sources[1].mute);
+        assert!(app.setup.mixes[0].sources[1].strip.mute);
         let t = draw(&app, 116, 29).text();
         assert!(t.contains("m muted"), "{t}");
     }
@@ -2067,12 +2119,12 @@ mod tests {
         assert!(t.contains("[x] USB Mic"), "{t}");
         assert!(t.contains("[x] Headphones"), "{t}");
         press(&mut app, Kc::Char(' '));
-        assert_eq!(app.setup.mixes[0].sources[0].left, vec![1, 3]);
-        assert_eq!(app.setup.mixes[0].sources[0].right, vec![2, 4]);
+        assert_eq!(app.setup.mixes[0].sources[0].strip.left, vec![1, 3]);
+        assert_eq!(app.setup.mixes[0].sources[0].strip.right, vec![2, 4]);
         press(&mut app, Kc::Down);
         press(&mut app, Kc::Down);
         press(&mut app, Kc::Char(' ')); // Headphones stop hearing 3 4
-        assert_eq!(app.setup.mixes[0].listen[0].left, vec![1]);
+        assert_eq!(app.setup.mixes[0].listen[0].strip.left, vec![1]);
         // Now nothing hears 3 4.
         press(&mut app, Kc::Esc);
         let t = draw(&app, 116, 29).text();
@@ -2085,8 +2137,8 @@ mod tests {
     #[test]
     fn sending_to_an_unheard_pair_says_so() {
         let mut app = sample();
-        app.setup.mixes[0].listen[0].left = vec![1];
-        app.setup.mixes[0].listen[0].right = vec![2];
+        app.setup.mixes[0].listen[0].strip.left = vec![1];
+        app.setup.mixes[0].listen[0].strip.right = vec![2];
         app.focus = Focus::Sources;
         app.cur[Focus::Sources.index()] = 0;
         press(&mut app, Kc::Char('3'));
@@ -2121,12 +2173,12 @@ mod tests {
         let w = app.feedback_warning().unwrap();
         assert!(w.0.contains("will feed back"), "{w:?}");
         // The mic on a pair the output doesn't hear: fine.
-        app.setup.mixes[0].listen[0].left = vec![1];
-        app.setup.mixes[0].listen[0].right = vec![2];
+        app.setup.mixes[0].listen[0].strip.left = vec![1];
+        app.setup.mixes[0].listen[0].strip.right = vec![2];
         assert_eq!(app.feedback_warning(), None);
         // Apps aren't mics.
-        app.setup.mixes[0].listen[0].left = vec![1, 3];
-        app.setup.mixes[0].sources[1].mute = true;
+        app.setup.mixes[0].listen[0].strip.left = vec![1, 3];
+        app.setup.mixes[0].sources[1].strip.mute = true;
         assert_eq!(app.feedback_warning(), None);
     }
 

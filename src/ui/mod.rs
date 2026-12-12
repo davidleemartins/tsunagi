@@ -7,6 +7,7 @@ use crate::engine::{Cmd, Engine, Event, Options, Snapshot};
 use crate::graph::Node;
 use crate::setup::{
     self, Listen, MAX_BALANCE, MAX_PAIRS, MAX_VOLUME, MatchBy, Mix, MixKind, Setup, Sides, Source,
+    Strip,
 };
 use crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::collections::{HashMap, VecDeque};
@@ -195,11 +196,11 @@ pub fn pair_unheard(m: &Mix, pair: u8) -> bool {
     let fed = m
         .sources
         .iter()
-        .any(|s| s.on && feeds_pair(s.left.iter().chain(&s.right), pair));
+        .any(|s| s.strip.on && feeds_pair(s.strip.left.iter().chain(&s.strip.right), pair));
     let heard = m
         .listen
         .iter()
-        .any(|o| o.on && feeds_pair(o.left.iter().chain(&o.right), pair));
+        .any(|o| o.strip.on && feeds_pair(o.strip.left.iter().chain(&o.strip.right), pair));
     fed && !heard
 }
 
@@ -595,39 +596,29 @@ impl App {
             return;
         }
         let pair = ch.div_ceil(2);
-        let row = match self.focus {
-            Focus::Sources => self.selected_source_row().map(|r| (true, r)),
-            Focus::Listen => self.selected_listen_row().map(|r| (false, r)),
-            _ => None,
-        };
-        let Some((is_src, row)) = row else {
+        let Some((row, is_src)) = self.selected_item_row() else {
             self.say(
                 "Pick a source or an output first",
                 "then press a channel number",
             );
             return;
         };
-        let mix = self.mix;
-        let m = &mut self.setup.mixes[mix];
         let Some(i) = row.item() else { return };
-        let (item, name): (&mut dyn Sides, String) = if is_src {
-            let n = m.sources[i].name.clone();
-            (&mut m.sources[i], format!("{n} now goes to"))
-        } else {
-            let n = m.listen[i].name.clone();
-            (&mut m.listen[i], format!("{n} now hears"))
+        let Some((strip, name)) = self.strip_mut() else {
+            return;
         };
         match row {
-            Row::Side(_, right) => item.toggle_side(right, ch),
-            _ => item.toggle_pair(pair),
+            Row::Side(_, right) => strip.toggle_side(right, ch),
+            _ => strip.toggle_pair(pair),
         }
-        let text = item.route_text();
+        let text = strip.route_text();
+        let verb = if is_src { "now goes to" } else { "now hears" };
         let hint = if is_src {
             self.unheard_hint(i)
         } else {
             String::new()
         };
-        self.say(format!("{name} {text}"), hint);
+        self.say(format!("{name} {verb} {text}"), hint);
         self.changed();
         self.check_feedback();
     }
@@ -641,7 +632,9 @@ impl App {
             return String::new();
         };
         let pairs: Vec<u8> = (1..=m.pairs)
-            .filter(|p| pair_unheard(m, *p) && feeds_pair(s.left.iter().chain(&s.right), *p))
+            .filter(|p| {
+                pair_unheard(m, *p) && feeds_pair(s.strip.left.iter().chain(&s.strip.right), *p)
+            })
             .collect();
         match pairs.first() {
             Some(p) => format!(
@@ -667,13 +660,19 @@ impl App {
             return None;
         }
         let g = &self.snap.graph;
-        for s in m.sources.iter().filter(|s| s.on && !s.mute) {
+        for s in m.sources.iter().filter(|s| s.strip.on && !s.strip.mute) {
             if !is_mic(g, s) {
                 continue;
             }
-            let chans: Vec<u8> = s.left.iter().chain(&s.right).copied().collect();
-            for o in m.listen.iter().filter(|o| o.on && !o.mute) {
-                if !o.left.iter().chain(&o.right).any(|c| chans.contains(c)) {
+            let chans: Vec<u8> = s.strip.left.iter().chain(&s.strip.right).copied().collect();
+            for o in m.listen.iter().filter(|o| o.strip.on && !o.strip.mute) {
+                if !o
+                    .strip
+                    .left
+                    .iter()
+                    .chain(&o.strip.right)
+                    .any(|c| chans.contains(c))
+                {
                     continue;
                 }
                 let kind = g
@@ -728,21 +727,7 @@ impl App {
                     self.say(format!("Took {} off", s.name), "");
                     self.changed();
                 }
-                Some(Row::Side(i, right)) => {
-                    let s = &mut self.setup.mixes[mix].sources[i];
-                    if right {
-                        s.right.clear()
-                    } else {
-                        s.left.clear()
-                    }
-                    let t = format!(
-                        "{} {} side goes nowhere now",
-                        s.name,
-                        if right { "right" } else { "left" }
-                    );
-                    self.say(t, "");
-                    self.changed();
-                }
+                Some(Row::Side(_, right)) => self.clear_side(right),
                 _ => {}
             },
             Focus::Listen => match self.selected_listen_row() {
@@ -752,15 +737,7 @@ impl App {
                     self.say(format!("You no longer hear this mix on {}", l.name), "");
                     self.changed();
                 }
-                Some(Row::Side(i, right)) => {
-                    let l = &mut self.setup.mixes[mix].listen[i];
-                    if right {
-                        l.right.clear()
-                    } else {
-                        l.left.clear()
-                    }
-                    self.changed();
-                }
+                Some(Row::Side(_, right)) => self.clear_side(right),
                 _ => {}
             },
             Focus::Channels => {
@@ -778,6 +755,27 @@ impl App {
             }
             Focus::Mixes => self.dialog = Some(Dialog::DeleteMix { yes: false }),
         }
+    }
+
+    /// x on an opened left or right row: that side goes to (or hears) nothing.
+    fn clear_side(&mut self, right: bool) {
+        let is_src = self.selected_item_row().is_some_and(|(_, src)| src);
+        let Some((s, name)) = self.strip_mut() else {
+            return;
+        };
+        if right {
+            s.right.clear()
+        } else {
+            s.left.clear()
+        }
+        let side = if right { "right" } else { "left" };
+        let what = if is_src {
+            "goes nowhere"
+        } else {
+            "hears nothing"
+        };
+        self.say(format!("{name} {side} side {what} now"), "");
+        self.changed();
     }
 
     fn toggle_mix(&mut self) {
@@ -819,24 +817,12 @@ impl App {
     fn toggle_on(&mut self) {
         match self.focus {
             Focus::Mixes => self.toggle_mix(),
-            Focus::Sources => {
-                let Some(i) = self.selected_source_row().and_then(Row::item) else {
+            Focus::Sources | Focus::Listen => {
+                let Some((s, name)) = self.strip_mut() else {
                     return;
                 };
-                let s = &mut self.setup.mixes[self.mix].sources[i];
                 s.on = !s.on;
-                let t = format!("{} is {}", s.name, if s.on { "on" } else { "off" });
-                self.say(t, "");
-                self.changed();
-                self.check_feedback();
-            }
-            Focus::Listen => {
-                let Some(i) = self.selected_listen_row().and_then(Row::item) else {
-                    return;
-                };
-                let l = &mut self.setup.mixes[self.mix].listen[i];
-                l.on = !l.on;
-                let t = format!("{} is {}", l.name, if l.on { "on" } else { "off" });
+                let t = format!("{name} is {}", if s.on { "on" } else { "off" });
                 self.say(t, "");
                 self.changed();
                 self.check_feedback();
@@ -846,29 +832,13 @@ impl App {
     }
 
     fn toggle_mute(&mut self) {
-        match self.focus {
-            Focus::Sources => {
-                let Some(i) = self.selected_source_row().and_then(Row::item) else {
-                    return;
-                };
-                let s = &mut self.setup.mixes[self.mix].sources[i];
-                s.mute = !s.mute;
-                let t = format!("{} {}", s.name, if s.mute { "muted" } else { "unmuted" });
-                self.say(t, "");
-                self.changed();
-            }
-            Focus::Listen => {
-                let Some(i) = self.selected_listen_row().and_then(Row::item) else {
-                    return;
-                };
-                let l = &mut self.setup.mixes[self.mix].listen[i];
-                l.mute = !l.mute;
-                let t = format!("{} {}", l.name, if l.mute { "muted" } else { "unmuted" });
-                self.say(t, "");
-                self.changed();
-            }
-            _ => {}
-        }
+        let Some((s, name)) = self.strip_mut() else {
+            return;
+        };
+        s.mute = !s.mute;
+        let t = format!("{name} {}", if s.mute { "muted" } else { "unmuted" });
+        self.say(t, "");
+        self.changed();
     }
 
     fn volume(&mut self, delta: i16) {
@@ -882,21 +852,12 @@ impl App {
                 let v = step(&mut m.volume);
                 format!("{} at {v}%", m.name)
             }
-            Focus::Sources => {
-                let Some(i) = self.selected_source_row().and_then(Row::item) else {
+            Focus::Sources | Focus::Listen => {
+                let Some((s, name)) = self.strip_mut() else {
                     return;
                 };
-                let s = &mut self.setup.mixes[self.mix].sources[i];
                 let v = step(&mut s.volume);
-                format!("{} at {v}%", s.name)
-            }
-            Focus::Listen => {
-                let Some(i) = self.selected_listen_row().and_then(Row::item) else {
-                    return;
-                };
-                let l = &mut self.setup.mixes[self.mix].listen[i];
-                let v = step(&mut l.volume);
-                format!("{} at {v}%", l.name)
+                format!("{name} at {v}%")
             }
         };
         self.say(msg, "");
@@ -904,47 +865,50 @@ impl App {
     }
 
     fn on_balance_row(&self) -> bool {
-        match self.focus {
-            Focus::Sources => matches!(self.selected_source_row(), Some(Row::Balance(_))),
-            Focus::Listen => matches!(self.selected_listen_row(), Some(Row::Balance(_))),
-            _ => false,
-        }
+        matches!(self.selected_item_row(), Some((Row::Balance(_), _)))
     }
 
-    /// The balance of the selected source or output.
-    fn balance_mut(&mut self) -> Option<(&mut i8, String)> {
-        let mix = self.mix;
+    /// The selected row in Sources or Listen on, and whether it's a source.
+    fn selected_item_row(&self) -> Option<(Row, bool)> {
         match self.focus {
-            Focus::Sources => {
-                let i = self.selected_source_row().and_then(Row::item)?;
-                let s = self.setup.mixes.get_mut(mix)?.sources.get_mut(i)?;
-                Some((&mut s.balance, s.name.clone()))
-            }
-            Focus::Listen => {
-                let i = self.selected_listen_row().and_then(Row::item)?;
-                let l = self.setup.mixes.get_mut(mix)?.listen.get_mut(i)?;
-                Some((&mut l.balance, l.name.clone()))
-            }
+            Focus::Sources => self.selected_source_row().map(|r| (r, true)),
+            Focus::Listen => self.selected_listen_row().map(|r| (r, false)),
             _ => None,
         }
     }
 
+    /// The volume, mute, balance and channels of the selected source or
+    /// output, with its name. Sources and outputs share these, so every key
+    /// that changes them goes through here.
+    fn strip_mut(&mut self) -> Option<(&mut Strip, String)> {
+        let (row, is_src) = self.selected_item_row()?;
+        let i = row.item()?;
+        let m = self.setup.mixes.get_mut(self.mix)?;
+        if is_src {
+            let s = m.sources.get_mut(i)?;
+            Some((&mut s.strip, s.name.clone()))
+        } else {
+            let l = m.listen.get_mut(i)?;
+            Some((&mut l.strip, l.name.clone()))
+        }
+    }
+
     fn balance(&mut self, delta: i16) {
-        let Some((b, name)) = self.balance_mut() else {
+        let Some((s, name)) = self.strip_mut() else {
             return;
         };
         let max = MAX_BALANCE as i16;
-        *b = (*b as i16 + delta).clamp(-max, max) as i8;
-        let t = format!("{name}: {}", balance_text(*b));
+        s.balance = (s.balance as i16 + delta).clamp(-max, max) as i8;
+        let t = format!("{name}: {}", balance_text(s.balance));
         self.say(t, "");
         self.changed();
     }
 
     fn center_balance(&mut self) {
-        let Some((b, name)) = self.balance_mut() else {
+        let Some((s, name)) = self.strip_mut() else {
             return;
         };
-        *b = 0;
+        s.balance = 0;
         self.say(format!("{name}: {}", balance_text(0)), "");
         self.changed();
     }
@@ -1243,15 +1207,15 @@ impl App {
         let n = m.sources.len();
         let msg = if sel < n {
             let s = &mut m.sources[sel];
-            s.toggle_pair(pair);
-            if s.pairs().contains(&pair) {
+            s.strip.toggle_pair(pair);
+            if s.strip.pairs().contains(&pair) {
                 format!("{} now goes to {a} {b}", s.name)
             } else {
                 format!("{} no longer goes to {a} {b}", s.name)
             }
         } else if let Some(o) = m.listen.get_mut(sel - n) {
-            o.toggle_pair(pair);
-            if o.pairs().contains(&pair) {
+            o.strip.toggle_pair(pair);
+            if o.strip.pairs().contains(&pair) {
                 format!("{} now hears {a} {b}", o.name)
             } else {
                 format!("{} no longer hears {a} {b}", o.name)
@@ -1268,9 +1232,9 @@ impl App {
         let Some(m) = self.current_mut() else { return };
         let mut s = Source::new(&p.label, &p.match_name, p.by);
         if m.kind == MixKind::Mic && p.by == MatchBy::App {
-            s.volume = MIC_MIX_APP_VOLUME;
+            s.strip.volume = MIC_MIX_APP_VOLUME;
         }
-        let vol = s.volume;
+        let vol = s.strip.volume;
         m.sources.push(s);
         let name = m.name.clone();
         let idx = m.sources.len() - 1;

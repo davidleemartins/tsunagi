@@ -103,22 +103,8 @@ pub struct Source {
     pub match_name: String,
     #[serde(default)]
     pub by: MatchBy,
-    #[serde(default = "yes")]
-    pub on: bool,
-    #[serde(default = "hundred")]
-    pub volume: u8,
-    #[serde(default)]
-    pub mute: bool,
-    /// Mix channels (1-based) the source's left side goes to.
-    #[serde(default)]
-    pub left: Vec<u8>,
-    /// Mix channels (1-based) the source's right side goes to.
-    #[serde(default)]
-    pub right: Vec<u8>,
-    /// Left and right balance, -100 (left only) to 100 (right only).
-    /// Saved only when it isn't in the middle.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub balance: i8,
+    #[serde(flatten)]
+    pub strip: Strip,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -126,16 +112,26 @@ pub struct Listen {
     pub name: String,
     /// The output's `node.name`.
     pub output: String,
+    #[serde(flatten)]
+    pub strip: Strip,
+}
+
+/// What sources and outputs share: on or off, volume, mute, balance, and
+/// which mix channels each side uses. In the setup file these sit right in
+/// the source's or output's own table.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Strip {
     #[serde(default = "yes")]
     pub on: bool,
     #[serde(default = "hundred")]
     pub volume: u8,
     #[serde(default)]
     pub mute: bool,
-    /// Mix channels heard on the output's left side.
+    /// Mix channels (1-based). For a source: where its left side goes. For
+    /// an output: what its left side hears.
     #[serde(default)]
     pub left: Vec<u8>,
-    /// Mix channels heard on the output's right side.
+    /// Mix channels (1-based) for the right side, the same way.
     #[serde(default)]
     pub right: Vec<u8>,
     /// Left and right balance, -100 (left only) to 100 (right only).
@@ -144,7 +140,21 @@ pub struct Listen {
     pub balance: i8,
 }
 
-/// Anything with a left and right list of channels: sources and Listen on rows.
+impl Default for Strip {
+    /// On, at 100%, with its left side on 1 and its right side on 2.
+    fn default() -> Self {
+        Strip {
+            on: true,
+            volume: 100,
+            mute: false,
+            left: vec![1],
+            right: vec![2],
+            balance: 0,
+        }
+    }
+}
+
+/// Anything with a left and right list of channels: a [`Strip`].
 pub trait Sides {
     fn sides(&self) -> (&Vec<u8>, &Vec<u8>);
     fn sides_mut(&mut self) -> (&mut Vec<u8>, &mut Vec<u8>);
@@ -248,16 +258,7 @@ pub trait Sides {
     }
 }
 
-impl Sides for Source {
-    fn sides(&self) -> (&Vec<u8>, &Vec<u8>) {
-        (&self.left, &self.right)
-    }
-    fn sides_mut(&mut self) -> (&mut Vec<u8>, &mut Vec<u8>) {
-        (&mut self.left, &mut self.right)
-    }
-}
-
-impl Sides for Listen {
+impl Sides for Strip {
     fn sides(&self) -> (&Vec<u8>, &Vec<u8>) {
         (&self.left, &self.right)
     }
@@ -272,12 +273,7 @@ impl Source {
             name: name.to_string(),
             match_name: match_name.to_string(),
             by,
-            on: true,
-            volume: 100,
-            mute: false,
-            left: vec![1],
-            right: vec![2],
-            balance: 0,
+            strip: Strip::default(),
         }
     }
 }
@@ -287,12 +283,7 @@ impl Listen {
         Listen {
             name: name.to_string(),
             output: output.to_string(),
-            on: true,
-            volume: 100,
-            mute: false,
-            left: vec![1],
-            right: vec![2],
-            balance: 0,
+            strip: Strip::default(),
         }
     }
 }
@@ -338,10 +329,10 @@ impl Mix {
         self.pairs -= 1;
         let ch = self.channels();
         for s in &mut self.sources {
-            s.trim(ch);
+            s.strip.trim(ch);
         }
         for l in &mut self.listen {
-            l.trim(ch);
+            l.strip.trim(ch);
         }
         true
     }
@@ -381,8 +372,8 @@ impl Setup {
             let bal = m
                 .sources
                 .iter()
-                .map(|s| (&s.name, s.balance))
-                .chain(m.listen.iter().map(|l| (&l.name, l.balance)));
+                .map(|s| (&s.name, s.strip.balance))
+                .chain(m.listen.iter().map(|l| (&l.name, l.strip.balance)));
             for (name, b) in bal {
                 if !(-MAX_BALANCE..=MAX_BALANCE).contains(&b) {
                     return Err(format!(
@@ -497,13 +488,13 @@ mod tests {
         m.sources
             .push(Source::new("Firefox", "Firefox", MatchBy::App));
         let mut mic = Source::new("Fake Mic", "fake_mic", MatchBy::Device);
-        mic.left = vec![3];
-        mic.right = vec![4];
-        mic.volume = 85;
+        mic.strip.left = vec![3];
+        mic.strip.right = vec![4];
+        mic.strip.volume = 85;
         m.sources.push(mic);
         let mut l = Listen::new("Headphones", "fake_headphones");
-        l.left = vec![1, 3];
-        l.right = vec![2, 4];
+        l.strip.left = vec![1, 3];
+        l.strip.right = vec![2, 4];
         m.listen.push(l);
         s.mixes.push(m);
         let mut off = Mix::new("Zoom Out", "zoom_out", MixKind::Mic);
@@ -532,11 +523,11 @@ mod tests {
         assert!(m.on);
         assert_eq!(m.pairs, 1);
         assert_eq!(m.kind, MixKind::Output);
-        assert_eq!(m.sources[0].volume, 100);
+        assert_eq!(m.sources[0].strip.volume, 100);
         assert_eq!(m.sources[0].by, MatchBy::App);
-        assert!(m.sources[0].left.is_empty());
+        assert!(m.sources[0].strip.left.is_empty());
         assert!(!m.separate_tracks);
-        assert_eq!(m.sources[0].balance, 0);
+        assert_eq!(m.sources[0].strip.balance, 0);
     }
 
     #[test]
@@ -554,14 +545,14 @@ mod tests {
     fn balance_saved_only_when_moved() {
         let mut s = sample();
         assert!(!to_text(&s).contains("balance"));
-        s.mixes[0].sources[0].balance = -30;
-        s.mixes[0].listen[0].balance = 100;
+        s.mixes[0].sources[0].strip.balance = -30;
+        s.mixes[0].listen[0].strip.balance = 100;
         let text = to_text(&s);
         assert!(text.contains("balance = -30"), "{text}");
         let back: Setup = toml::from_str(&text).unwrap();
         assert_eq!(back, s);
         assert!(back.check().is_ok());
-        s.mixes[0].sources[0].balance = 101;
+        s.mixes[0].sources[0].strip.balance = 101;
         assert!(s.check().is_err());
     }
 
@@ -612,29 +603,29 @@ mod tests {
     #[test]
     fn pairs_toggle_like_the_mockup() {
         let mut s = Source::new("Spotify", "spotify", MatchBy::App);
-        assert_eq!(s.pairs(), vec![1]);
-        assert_eq!(s.route_text(), "1 2");
-        s.toggle_pair(2);
-        assert_eq!(s.pairs(), vec![1, 2]);
-        assert_eq!(s.route_text(), "1 2 · 3 4");
-        s.toggle_pair(1);
-        assert_eq!(s.pairs(), vec![2]);
-        assert_eq!(s.left, vec![3]);
-        assert_eq!(s.right, vec![4]);
-        s.toggle_pair(2);
-        assert_eq!(s.route_text(), "nothing");
+        assert_eq!(s.strip.pairs(), vec![1]);
+        assert_eq!(s.strip.route_text(), "1 2");
+        s.strip.toggle_pair(2);
+        assert_eq!(s.strip.pairs(), vec![1, 2]);
+        assert_eq!(s.strip.route_text(), "1 2 · 3 4");
+        s.strip.toggle_pair(1);
+        assert_eq!(s.strip.pairs(), vec![2]);
+        assert_eq!(s.strip.left, vec![3]);
+        assert_eq!(s.strip.right, vec![4]);
+        s.strip.toggle_pair(2);
+        assert_eq!(s.strip.route_text(), "nothing");
     }
 
     #[test]
     fn one_side_alone() {
         let mut s = Source::new("Firefox", "Firefox", MatchBy::App);
-        s.toggle_side(false, 3);
-        assert_eq!(s.left, vec![1, 3]);
-        assert!(!s.is_whole_pairs());
-        assert_eq!(s.route_text(), "L 1 3 · R 2");
-        s.toggle_side(false, 1);
-        s.toggle_side(true, 2);
-        assert_eq!(s.route_text(), "L 3 · R -");
+        s.strip.toggle_side(false, 3);
+        assert_eq!(s.strip.left, vec![1, 3]);
+        assert!(!s.strip.is_whole_pairs());
+        assert_eq!(s.strip.route_text(), "L 1 3 · R 2");
+        s.strip.toggle_side(false, 1);
+        s.strip.toggle_side(true, 2);
+        assert_eq!(s.strip.route_text(), "L 3 · R -");
     }
 
     #[test]
@@ -643,8 +634,8 @@ mod tests {
         let m = &mut s.mixes[0];
         assert!(m.remove_pair());
         assert_eq!(m.pairs, 1);
-        assert!(m.sources[1].left.is_empty());
-        assert_eq!(m.listen[0].left, vec![1]);
+        assert!(m.sources[1].strip.left.is_empty());
+        assert_eq!(m.listen[0].strip.left, vec![1]);
         assert!(!m.remove_pair());
         for _ in 0..10 {
             m.add_pair();
