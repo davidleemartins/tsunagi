@@ -345,3 +345,26 @@ fn opened_sides_take_one_channel_and_esc_closes() {
     assert!(app.setup.mixes[0].listen[0].strip.left.is_empty());
     assert_eq!(app.status.0, "Headphones left side hears nothing now");
 }
+
+#[test]
+fn quiet_meters_dont_ask_for_a_redraw() {
+    let mut app = sample();
+    let push = |app: &mut App, v: f32| {
+        app.last_push = Instant::now() - Duration::from_millis(200);
+        app.on_levels(HashMap::from([("m".to_string(), v)]))
+    };
+    // Too soon after the last push: kept for later, nothing to draw.
+    app.last_push = Instant::now();
+    assert!(!app.on_levels(HashMap::from([("m".to_string(), 0.5)])));
+    // Filling up moves the meter, and so does the 0.5 leaving it.
+    for _ in 0..=METER_HISTORY {
+        assert!(push(&mut app, 0.0));
+    }
+    // A full meter of silence stays the same.
+    assert!(!push(&mut app, 0.0));
+    assert!(push(&mut app, 0.3));
+    // A meter that went away is a change too.
+    app.last_push = Instant::now() - Duration::from_millis(200);
+    assert!(app.on_levels(HashMap::new()));
+    assert!(app.levels.is_empty());
+}

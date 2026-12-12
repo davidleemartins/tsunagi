@@ -354,24 +354,33 @@ impl App {
 
     // ----- engine news ----------------------------------------------------
 
-    pub fn on_levels(&mut self, l: HashMap<String, f32>) {
+    /// Takes new meter levels. Returns true when the meters on screen look
+    /// different, so the screen is only drawn again when it changes.
+    pub fn on_levels(&mut self, l: HashMap<String, f32>) -> bool {
         for (k, v) in l {
             let e = self.pending.entry(k).or_insert(0.0);
             *e = e.max(v);
         }
-        if self.last_push.elapsed() >= Duration::from_millis(120) {
-            self.last_push = Instant::now();
-            // Forget meters that are gone (a source taken off or turned off).
-            let pending = &self.pending;
-            self.levels.retain(|k, _| pending.contains_key(k));
-            for (k, v) in self.pending.drain() {
-                let h = self.levels.entry(k).or_default();
-                h.push_back(v);
-                while h.len() > METER_HISTORY {
-                    h.pop_front();
-                }
+        if self.last_push.elapsed() < Duration::from_millis(120) {
+            return false;
+        }
+        self.last_push = Instant::now();
+        // Forget meters that are gone (a source taken off or turned off).
+        let pending = &self.pending;
+        let before = self.levels.len();
+        self.levels.retain(|k, _| pending.contains_key(k));
+        let mut moved = self.levels.len() != before;
+        for (k, v) in self.pending.drain() {
+            let h = self.levels.entry(k).or_default();
+            // A full meter that has shown the same level all along (silence)
+            // looks the same after one more of it.
+            moved |= !(h.len() == METER_HISTORY && h.iter().all(|x| *x == v));
+            h.push_back(v);
+            while h.len() > METER_HISTORY {
+                h.pop_front();
             }
         }
+        moved
     }
 
     // ----- changes --------------------------------------------------------
@@ -384,10 +393,13 @@ impl App {
     }
 
     /// Writes the setup file once the pause after the last change is over.
-    pub fn save_if_due(&mut self) {
+    /// Returns true when it wrote (the screen shows if that failed).
+    pub fn save_if_due(&mut self) -> bool {
         if self.save_at.is_some_and(|t| Instant::now() >= t) {
             self.save_now();
+            return true;
         }
+        false
     }
 
     /// Writes the setup file now if it has changes (when closing).
@@ -1421,6 +1433,9 @@ fn main_loop(
     engine: &Engine,
 ) -> anyhow::Result<()> {
     let keys = spawn_input();
+    // Draw only when something on screen may have changed: a key, a resize,
+    // news from PipeWire, meters that moved, or a save.
+    let mut dirty = true;
     loop {
         if app.apply {
             app.apply = false;
@@ -1432,30 +1447,40 @@ fn main_loop(
         }
         while let Ok(ev) = engine.events.try_recv() {
             match ev {
-                Event::Graph(s) => app.snap = s,
-                Event::Levels(l) => app.on_levels(l),
-                Event::Problem(p) => app.status = (p, String::new()),
+                Event::Graph(s) => {
+                    app.snap = s;
+                    dirty = true;
+                }
+                Event::Levels(l) => dirty |= app.on_levels(l),
+                Event::Problem(p) => {
+                    app.status = (p, String::new());
+                    dirty = true;
+                }
                 Event::DefaultsFixed(msgs) => {
                     if !msgs.is_empty() {
                         app.status.1 = msgs.join(". ");
+                        dirty = true;
                     }
                 }
                 Event::Stopped => return Err(anyhow::anyhow!("PipeWire went away")),
                 Event::Ready { .. } => {}
             }
         }
-        app.save_if_due();
+        dirty |= app.save_if_due();
         if app.quit || crate::stop_signal::asked() {
             return Ok(());
         }
-        let drawn = terminal.draw(|f| {
-            let area = f.area();
-            let c = draw::draw(app, area.width, area.height);
-            c.render(area, f.buffer_mut());
-        });
-        if drawn.is_err() {
-            // The terminal is gone: quit and clean up.
-            return Ok(());
+        if dirty {
+            dirty = false;
+            let drawn = terminal.draw(|f| {
+                let area = f.area();
+                let c = draw::draw(app, area.width, area.height);
+                c.render(area, f.buffer_mut());
+            });
+            if drawn.is_err() {
+                // The terminal is gone: quit and clean up.
+                return Ok(());
+            }
         }
         match keys.recv_timeout(Duration::from_millis(40)) {
             Ok(Some(k)) => {
@@ -1464,8 +1489,13 @@ fn main_loop(
                 while let Ok(Some(k)) = keys.try_recv() {
                     app.key(k);
                 }
+                dirty = true;
             }
-            Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(None) => {
+                // A resize: ratatui notices the new size on the next draw.
+                dirty = true;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
     }
