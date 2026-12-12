@@ -51,7 +51,7 @@ WirePlumber 0.4.17, with made-up devices. Nothing has run on real sound hardware
 - **Stage 4 (extras):** mic mixes, per-source volume and mute (loopbacks) and meters are done
   and tested headless. Google Meet and real mics are not tested.
 - **Stage 5 (releases):** README, `RELEASE_NOTES.md`, `.github/workflows/ci.yml` and
-  `release.yml` are in. v0.1.0 to v0.1.3 are out as pre-releases.
+  `release.yml` are in. v0.1.0 to v0.1.4 are out as pre-releases.
 - **Separate tracks (David picked a switch per mix):** `separate_tracks` on a mix, off by
   default, `t` in the details view, saved only when on. Off: pairs past `1 2` are named
   `AUX2`, `AUX3`…, so stereo apps (calls) hear only `1 2`, and a recorder only gets 3 4 and up
