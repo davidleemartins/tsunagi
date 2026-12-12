@@ -13,7 +13,8 @@ fn wide_screen_draws_all_columns() {
     assert!(t.contains("USB Mic"));
     assert!(t.contains("┌─ 1 2"));
     assert!(t.contains("┌─ 3 4"));
-    assert!(t.contains("hears 1 2 and 3 4"), "{t}");
+    assert!(t.contains("hears all"), "{t}");
+    assert!(t.contains("Record"), "{t}");
     assert!(t.contains("Your mixes are back: 1 on"));
     for line in t.lines() {
         assert!(line.chars().count() <= 116);
@@ -46,7 +47,7 @@ fn details_draw_wires() {
 fn dialogs_fit() {
     let mut app = sample();
     for d in [
-        Dialog::Help,
+        Dialog::Help { sel: 0, edit: None },
         Dialog::Close { yes: true },
         Dialog::Reset { yes: false },
         Dialog::DeleteMix { yes: false },
@@ -213,7 +214,8 @@ fn footer_follows_the_row() {
     app.focus = Focus::Sources;
     app.cur[Focus::Sources.index()] = 0;
     let t = draw(&app, 130, 29).text();
-    assert!(t.contains("1-9 channel (3 = pair 3 4)"), "{t}");
+    assert!(!t.contains("1-9 channel"), "{t}");
+    assert!(t.contains("? keys & settings"), "{t}");
     assert!(t.contains("x remove"), "{t}");
     assert!(t.contains("m mute"), "{t}");
     app.focus = Focus::Listen;
@@ -221,10 +223,10 @@ fn footer_follows_the_row() {
     let t = draw(&app, 130, 29).text();
     assert!(t.contains("x remove"), "{t}");
     let t = draw(&app, 80, 24).text();
-    assert!(t.contains("? keys"), "{t}");
+    assert!(t.contains("? help"), "{t}");
     app.focus = Focus::Channels;
     let t = draw(&app, 116, 29).text();
-    assert!(t.contains("⏎ what goes in and who hears it"), "{t}");
+    assert!(t.contains("⏎ what's in it"), "{t}");
 }
 
 #[test]

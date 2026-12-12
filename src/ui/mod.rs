@@ -2,6 +2,7 @@
 
 pub mod canvas;
 pub mod draw;
+mod rec;
 #[cfg(test)]
 mod tests;
 
@@ -67,6 +68,8 @@ pub enum Row {
     Level(usize),
     /// Left and right balance of an opened item.
     Balance(usize),
+    /// The Record row in Listen on.
+    Record,
     /// The "+ add" row.
     Add,
 }
@@ -76,7 +79,7 @@ impl Row {
     pub fn item(self) -> Option<usize> {
         match self {
             Row::Item(i) | Row::Side(i, _) | Row::Level(i) | Row::Balance(i) => Some(i),
-            Row::Add => None,
+            Row::Record | Row::Add => None,
         }
     }
 }
@@ -103,7 +106,13 @@ pub struct Pick {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
-    Help,
+    /// Keys & settings. `sel` is the setting the cursor is on (0 highlight,
+    /// 1 record folder, 2 record format); `edit` holds the folder while
+    /// it's being typed.
+    Help {
+        sel: usize,
+        edit: Option<String>,
+    },
     AddSource {
         apps: Vec<Pick>,
         devices: Vec<Pick>,
@@ -150,6 +159,16 @@ pub enum Dialog {
     Pair {
         pair: u8,
         sel: usize,
+    },
+    /// The box before recording. `sel`: 0 the mono tick, 1 the mixed
+    /// file tick, 2 the buttons (`yes` = Start recording).
+    Record {
+        sel: usize,
+        yes: bool,
+    },
+    /// Stop recording? Keep going is picked first.
+    StopRec {
+        yes: bool,
     },
 }
 
@@ -296,6 +315,13 @@ pub struct App {
     pub apply: bool,
     /// Reset asked to move defaults off our mixes.
     pub fix_defaults: bool,
+    /// The recording going on, if any.
+    pub rec: Option<rec::RecState>,
+    /// Ticks in the record box (kept while Tsunagi is open).
+    pub rec_mono: bool,
+    pub rec_mixed: bool,
+    /// Things for the engine that aren't a new setup (start or stop recording).
+    pub cmds: Vec<Cmd>,
 }
 
 impl App {
@@ -340,6 +366,10 @@ impl App {
             quit: false,
             apply: true,
             fix_defaults: false,
+            rec: None,
+            rec_mono: true,
+            rec_mixed: false,
+            cmds: vec![],
         }
     }
 
@@ -370,6 +400,7 @@ impl App {
             for i in 0..m.listen.len() {
                 item_rows(&mut v, i, self.open_listen == Some(i));
             }
+            v.push(Row::Record);
             v.push(Row::Add);
         }
         v
@@ -593,13 +624,22 @@ impl App {
                         .unwrap_or(0);
                 }
             }
-            KeyCode::Char('?') => self.dialog = Some(Dialog::Help),
+            KeyCode::Char('?') => self.dialog = Some(Dialog::Help { sel: 0, edit: None }),
             KeyCode::Char('q') => self.dialog = Some(Dialog::Close { yes: true }),
-            KeyCode::Char('R') => self.dialog = Some(Dialog::Reset { yes: false }),
+            KeyCode::Char('R') => {
+                if self.rec.is_some() {
+                    self.say("Stop recording first", "r stops it");
+                } else {
+                    self.dialog = Some(Dialog::Reset { yes: false });
+                }
+            }
+            KeyCode::Char('r') => self.record_key(),
             KeyCode::Char('i') => self.details = !self.details,
             KeyCode::Char('n') => self.open_new_mix(),
             KeyCode::Char('s') if self.current().is_some() => {
-                if self.details {
+                if self.recording_here() {
+                    self.stop_first();
+                } else if self.details {
                     self.dialog = Some(Dialog::SwitchKind { yes: false });
                 } else {
                     self.say(
@@ -617,7 +657,9 @@ impl App {
             }
             KeyCode::Char('c') => self.add_pair(),
             KeyCode::Char('d') => {
-                if self.current().is_some() {
+                if self.recording_here() {
+                    self.stop_first();
+                } else if self.current().is_some() {
                     self.dialog = Some(Dialog::DeleteMix { yes: false });
                 }
             }
@@ -785,7 +827,7 @@ impl App {
                         .unwrap_or(0);
                 }
                 Some(Row::Add) => self.open_add_source(),
-                None => {}
+                Some(Row::Record) | None => {}
             },
             Focus::Channels => {
                 if let Some(m) = self.current() {
@@ -814,6 +856,7 @@ impl App {
                         .position(|r| *r == Row::Item(i))
                         .unwrap_or(0);
                 }
+                Some(Row::Record) => self.open_record(),
                 Some(Row::Add) => self.open_add_output(),
                 None => {}
             },
@@ -941,6 +984,9 @@ impl App {
     }
 
     fn add_pair(&mut self) {
+        if self.recording_here() {
+            return self.stop_first();
+        }
         let Some(m) = self.current_mut() else { return };
         if m.add_pair() {
             let (a, b) = (m.pairs * 2 - 1, m.pairs * 2);
@@ -982,6 +1028,9 @@ impl App {
                 _ => {}
             },
             Focus::Channels => {
+                if self.recording_here() {
+                    return self.stop_first();
+                }
                 let m = &mut self.setup.mixes[mix];
                 let last = m.pairs;
                 if m.remove_pair() {
@@ -994,6 +1043,7 @@ impl App {
                     self.say("A mix keeps at least one pair", "");
                 }
             }
+            Focus::Mixes if self.recording_here() => self.stop_first(),
             Focus::Mixes => self.dialog = Some(Dialog::DeleteMix { yes: false }),
         }
     }
@@ -1020,6 +1070,9 @@ impl App {
     }
 
     fn toggle_mix(&mut self) {
+        if self.recording_here() {
+            return self.stop_first();
+        }
         let Some(m) = self.current_mut() else { return };
         m.on = !m.on;
         let (name, on) = (m.name.clone(), m.on);
@@ -1035,6 +1088,9 @@ impl App {
     }
 
     fn toggle_tracks(&mut self) {
+        if self.recording_here() {
+            return self.stop_first();
+        }
         let Some(m) = self.current_mut() else { return };
         m.separate_tracks = !m.separate_tracks;
         let (name, on, pairs) = (m.name.clone(), m.separate_tracks, m.pairs);
@@ -1272,11 +1328,91 @@ impl App {
         self.dialog = Some(Dialog::AddOutput { outputs, sel: 0 });
     }
 
+    /// Keys on the keys & settings screen: ↑↓ move between the settings,
+    /// ←→ change one, ⏎ types a new record folder, esc closes.
+    fn help_key(&mut self, k: KeyEvent, sel: usize, edit: Option<String>) {
+        use setup::{Highlight, RecordFormat};
+        fn cycle<T: Copy + PartialEq>(all: &[T], now: T, fwd: bool) -> T {
+            let i = all.iter().position(|v| *v == now).unwrap_or(0);
+            let n = all.len();
+            all[if fwd { (i + 1) % n } else { (i + n - 1) % n }]
+        }
+        if let Some(mut text) = edit {
+            match k.code {
+                KeyCode::Enter => {
+                    let t = text.trim().trim_end_matches('/').to_string();
+                    let t = if t == setup::RECORD_FOLDER {
+                        String::new()
+                    } else {
+                        t
+                    };
+                    if t != self.setup.settings.record_folder {
+                        self.setup.settings.record_folder = t;
+                        self.changed();
+                    }
+                    self.dialog = Some(Dialog::Help { sel, edit: None });
+                }
+                KeyCode::Esc => self.dialog = Some(Dialog::Help { sel, edit: None }),
+                KeyCode::Backspace => {
+                    text.pop();
+                    self.dialog = Some(Dialog::Help {
+                        sel,
+                        edit: Some(text),
+                    });
+                }
+                KeyCode::Char(ch) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+                    if text.chars().count() < 200 {
+                        text.push(ch);
+                    }
+                    self.dialog = Some(Dialog::Help {
+                        sel,
+                        edit: Some(text),
+                    });
+                }
+                _ => {
+                    self.dialog = Some(Dialog::Help {
+                        sel,
+                        edit: Some(text),
+                    })
+                }
+            }
+            return;
+        }
+        let set = &mut self.setup.settings;
+        let mut sel = sel;
+        let mut edit = None;
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => return,
+            KeyCode::Up | KeyCode::Char('k') => sel = sel.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => sel = (sel + 1).min(2),
+            KeyCode::Left | KeyCode::Right | KeyCode::Char('h') | KeyCode::Char('l') => {
+                let fwd = matches!(k.code, KeyCode::Right | KeyCode::Char('l'));
+                match sel {
+                    0 => set.highlight = cycle(&Highlight::ALL, set.highlight, fwd),
+                    2 => set.record_format = cycle(&RecordFormat::ALL, set.record_format, fwd),
+                    _ => {}
+                }
+                if sel != 1 {
+                    self.changed();
+                }
+            }
+            KeyCode::Enter if sel == 1 => edit = Some(set.folder_text().to_string()),
+            _ => {}
+        }
+        self.dialog = Some(Dialog::Help { sel, edit });
+    }
+
     fn dialog_key(&mut self, k: KeyEvent) {
         let Some(d) = self.dialog.take() else { return };
         let keep = |s: &mut App, d: Dialog| s.dialog = Some(d);
         match d {
-            Dialog::Help => {}
+            Dialog::Help { sel, edit } => self.help_key(k, sel, edit),
+            Dialog::Record { sel, yes } => self.record_box_key(k, sel, yes),
+            Dialog::StopRec { yes } => match button(&k, yes) {
+                Answer::Yes => self.stop_recording(),
+                Answer::No => {}
+                Answer::Pick(yes) => keep(self, Dialog::StopRec { yes }),
+            },
             Dialog::Close { yes } => match button(&k, yes) {
                 Answer::Yes => self.quit = true,
                 Answer::No => {}
@@ -1792,6 +1928,9 @@ fn main_loop(
             app.fix_defaults = false;
             engine.send(Cmd::FixDefaults);
         }
+        for c in app.cmds.drain(..) {
+            engine.send(c);
+        }
         while let Ok(ev) = engine.events.try_recv() {
             match ev {
                 Event::Graph(s) => {
@@ -1809,6 +1948,11 @@ fn main_loop(
                         dirty = true;
                     }
                 }
+                Event::Recording(r) => {
+                    app.on_recording(r);
+                    dirty = true;
+                }
+                Event::Rec(n) => dirty |= app.on_rec_news(n),
                 Event::Stopped => return Err(anyhow::anyhow!("PipeWire went away")),
                 Event::Ready { .. } => {}
             }

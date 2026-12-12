@@ -26,6 +26,8 @@ mic go into this mix, and I hear it on my headphones."
   right to different places.
 - **Listen on:** hear a mix on your headphones or speakers, at its own volume.
 - **Mic mixes:** build a mic for calls out of your real mic plus some music.
+- **Recording:** record a mix to WAV files, one file per pair, from the Record row under
+  Listen on.
 - **Meters** on everything, so you can see what's actually playing.
 
 Press `i` for details: the wires as a picture, and the PipeWire names for everything.
@@ -45,9 +47,31 @@ It also fits in a small terminal:
 These screenshots are from the real app, running on a test PipeWire with made-up devices.
 `scripts/screenshots.sh` takes them again.
 
-## Recording each pair on its own
+## Recording
 
-A mix with more than one pair can go into a recording app as separate tracks. Open the
+Every mix has a Record row under Listen on. Press `r` to start, and `r` again to stop. Press
+`⏎` on the row first if you want to see what you'll get.
+
+![The record box](docs/images/record.png)
+
+- **One file per pair:** put each voice or app on its own pair (your mic on `1 2`, the
+  caller on `3 4`, music on `5 6`) and each one ends up in its own file, named after what's
+  in it. Handy for a podcast.
+- **Mono where it makes sense:** a mono mic gets a mono file. You can turn that off.
+- **A mixed file too,** if you tick it.
+- **WAV,** 24-bit unless you pick 16-bit or 32-bit float. Files go in `~/Music/Tsunagi`
+  unless you pick another folder. Both are under `?`.
+- It tells you if something hits the top and gets too loud, and if a file would come out
+  silent, but it never stops you from recording.
+- If Tsunagi gets killed in the middle, the files are still good up to the last couple of
+  seconds.
+
+While it records, anything that would remake the mix (adding a pair, separate tracks,
+switching to a mic) waits until you stop.
+
+## Separate tracks in a recording app
+
+A mix with more than one pair can also go into a recording app as separate tracks. Open the
 details (`i`) and press `t` to turn on separate tracks for that mix. An app that records 4, 6
 or 8 channels then gets `1 2` on tracks 1 and 2, `3 4` on tracks 3 and 4, and so on. A 5th
 pair doesn't come through this way.
@@ -65,7 +89,8 @@ This was the main thing I wanted.
 - It doesn't run in the background, doesn't start with your computer and doesn't add any
   PipeWire or WirePlumber config.
 - It never changes your default output or mic, or where an app plays to.
-- The only file it writes is `~/.config/tsunagi/setup.toml`. It saves as you go.
+- The only settings file it writes is `~/.config/tsunagi/setup.toml`. It saves as you go.
+  The only other files are recordings, and only when you ask for one.
 
 One thing to know: WirePlumber may remember the volume of a mix by its name, so a mix can
 come back at the volume you last left it at in your sound settings. Tsunagi sets its own
@@ -85,8 +110,8 @@ the mixes, it gets moved back to a real device.
 ## Install
 
 The easiest way is the ready-made Linux binary from the
-[v0.1.5 release](https://github.com/davidleemartins/tsunagi/releases/tag/v0.1.5). It's an
-early pre-release. Download `tsunagi-v0.1.5-linux-x86_64.tar.gz`, unpack it and run
+[v0.1.6 release](https://github.com/davidleemartins/tsunagi/releases/tag/v0.1.6). It's an
+early pre-release. Download `tsunagi-v0.1.6-linux-x86_64.tar.gz`, unpack it and run
 `./tsunagi`. You need PipeWire running, and since it's built on Ubuntu 24.04 it may not run
 on anything older.
 
@@ -137,8 +162,9 @@ rm -r ~/.config/tsunagi
 | `s` | in the details, switch a mix between an output and a mic |
 | `i` | details |
 | `t` | separate tracks on or off, for recording each pair on its own |
+| `r` | start recording the mix, or stop |
 | `R` | reset everything |
-| `?` | all the keys |
+| `?` | all the keys, and settings: the highlight, and where and how recordings are saved |
 | `q` | quit |
 
 The bottom line shows the keys for the row you're on. In the close, delete, reset and switch

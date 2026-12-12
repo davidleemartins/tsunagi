@@ -31,6 +31,8 @@ pub struct Have {
     pub loops: BTreeSet<String>,
     /// Level meters by node name.
     pub meters: BTreeSet<String>,
+    /// Mixes being recorded right now, by mix id.
+    pub recording: BTreeSet<String>,
     /// Links the engine made, as (output port, input port).
     pub links: BTreeSet<(u32, u32)>,
     /// Links that failed a moment ago, so they aren't tried again right away.
@@ -93,7 +95,7 @@ pub fn positions(channels: u8, separate_tracks: bool) -> String {
 
 /// Works out what to change. `graph` must already have our nodes marked.
 pub fn changes(setup: &Setup, g: &Graph, have: &Have, wait_for_route: bool) -> Changes {
-    let plan = graph::plan(setup, g, &have.links, wait_for_route);
+    let plan = graph::plan(setup, g, &have.links, &have.recording, wait_for_route);
     let mut c = Changes::default();
 
     // Mixes: drop the ones not wanted, remake the ones whose shape changed.
@@ -208,6 +210,7 @@ mod tests {
     fn setup_with(m: Mix) -> Setup {
         Setup {
             version: 1,
+            settings: Default::default(),
             mixes: vec![m],
         }
     }

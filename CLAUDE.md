@@ -18,8 +18,9 @@ release notes, descriptions) is written in his voice: plain, short, human.
 - No PipeWire or WirePlumber config files or drop-ins.
 - Never set the default device or an app's output target. The one exception: reset moves a
   default that points at a `tsunagi.*` node back to a real device.
-- The only file is `~/.config/tsunagi/setup.toml`, saved half a second after the last change
-  and on close, written atomically.
+- The only settings file is `~/.config/tsunagi/setup.toml`, saved half a second after the
+  last change and on close, written atomically. Recordings are the user's own files, written
+  only when they press record.
 - Simple main screen; the details view (`i`) holds the rest.
 - Channels in pairs (`1 2`, `3 4`).
 - Full reset: `R` in the app (Cancel is the default, only `y` goes ahead) and
@@ -51,7 +52,7 @@ WirePlumber 0.4.17, with made-up devices. Nothing has run on real sound hardware
 - **Stage 4 (extras):** mic mixes, per-source volume and mute (loopbacks) and meters are done
   and tested headless. Google Meet and real mics are not tested.
 - **Stage 5 (releases):** README, `RELEASE_NOTES.md`, `.github/workflows/ci.yml` and
-  `release.yml` are in. v0.1.0 to v0.1.5 are out as pre-releases.
+  `release.yml` are in. v0.1.0 to v0.1.6 are out as pre-releases.
 - **Separate tracks (David picked a switch per mix):** `separate_tracks` on a mix, off by
   default, `t` in the details view, saved only when on. Off: pairs past `1 2` are named
   `AUX2`, `AUX3`…, so stereo apps (calls) hear only `1 2`, and a recorder only gets 3 4 and up
@@ -100,18 +101,46 @@ WirePlumber 0.4.17, with made-up devices. Nothing has run on real sound hardware
   esc restores, a mic mix with your devices gets the default mic, `s` turns
   `Audio/Source/Virtual` into `Audio/Sink`, 80×24 works, nothing left after quit.
 
+- **Recording, settings, cursor and 80×24 fixes (Dec 12, v0.1.6):**
+  - `src/record.rs`: a capture stream `tsunagi.<mix>.rec` (F32, one channel per mix channel,
+    AUX positions, not passive so it runs a mic mix too) linked from the mix's monitor ports.
+    The real-time callback only copies into a preallocated lock-free ring (`Ring`, single
+    producer and consumer). A writer thread converts to 16/24-bit or float, one `Out` per
+    file (pair, mono average, or `Take::Mixed`: odd channels left, even right) through 128 KB
+    `BufWriter`s, rewrites the WAV header every 2 s (`write_all_at`), starts a new part
+    before 4 GB, and sends `News` (progress every 500 ms, `TooLoud` at most every 10 s per
+    pair, `Done`, `Failed`).
+  - Engine: `Cmd::Record`/`Cmd::StopRecord`, `Event::Recording`/`Event::Rec`; quit waits for
+    the writer. `changes::plan` links the recorder when `Have.recording` names the mix.
+  - Screen: `Row::Record` under Listen on, `src/ui/rec.rs` (`view` builds the record box:
+    files, warnings, free space), `Dialog::Record`, `Dialog::StopRec`, ● REC in the title,
+    "too loud" on the pair box. `r` starts with the last choices, `⏎` on the row opens the
+    box. While recording, anything that remakes the mix says "Stop recording first".
+  - `Settings` in the save file (only when not default): `highlight` (Outline, Marks, Both
+    by default, None), `record_folder` (`~/Music/Tsunagi`), `record_format` (24-bit). Shown
+    at the top of `?` "Keys & settings".
+  - Canvas: `sel()` records a spot; `highlight()` draws the ring and marks only on free
+    cells after everything else, so they never cover text.
+  - `--headless --record FOLDER` records the first mix that's on (used by the headless
+    check).
+  - Measured on the test PipeWire (2 pairs, 2 files): the app went from about 1.4% to 1.7%
+    of one core and 18.5 MB to 21.7 MB while recording. 0 dropped. `kill -9` mid-recording
+    left files readable up to the last header write.
+
 ### Tested in the cloud, and how
 
 - `cargo test`: unit tests for the setup file, matching, link planning, the engine's
-  changes (`src/changes.rs`), keys (`src/ui/tests.rs`) and the screen drawing at wide,
-  narrow and tiny sizes (`src/ui/draw/tests.rs`). 69 tests.
+  changes (`src/changes.rs`), keys (`src/ui/tests.rs`), the screen drawing at wide,
+  narrow and tiny sizes (`src/ui/draw/tests.rs`) and the recorder (`src/record.rs`). 80
+  tests.
 - `scripts/headless-check.sh` (also runs in CI): starts a throwaway PipeWire with
   `scripts/pw-headless.sh`, plays a fake Firefox, runs `tsunagi --headless` with
   `docs/demo/setup.toml`, and checks: both mixes made, Firefox and the USB Mic wired to the
   right channels, the listen output wired to Headphones, mixes and outputs that are off are
   left out, the meter moves, nothing is left after a normal stop or after `kill -9`, taking
-  Firefox off the file leaves the USB Mic's loopback alone, and the default output is
-  untouched.
+  Firefox off the file leaves the USB Mic's loopback alone, the default output is
+  untouched, and a 5 second recording gives three files with sound in each, nothing
+  dropped and nothing left after.
 - By hand, the real app in tmux against the test PipeWire: number keys and per-side
   routing (saved and wired), volume, mute, on/off, details view, new mix from each ready
   setup, add source dialog, delete, rename, mix on/off, close dialog (0 nodes left), the mic
@@ -158,7 +187,10 @@ WirePlumber 0.4.17, with made-up devices. Nothing has run on real sound hardware
     port. Built-in sound and most Bluetooth names say neither, so those get "may feed
     back". Reading the device's Route param would tell headphones from speakers on a
     laptop; not built.
-11. Shift with `-` `+` on Konsole: Konsole sends `_` and `+` (guess, not checked). A
+11. Recording on real hardware: long recordings, a busy disk (watch for "dropped" in the
+    Done message), and the files in Audacity or a podcast editor. Free space is worked out
+    at a guessed 48 kHz until the recording starts.
+12. Shift with `-` `+` on Konsole: Konsole sends `_` and `+` (guess, not checked). A
     keypad `+` also sends `+`, so it steps 1%. On keyboards where `+` has its own key it
     steps 1% too.
 

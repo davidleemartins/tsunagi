@@ -3,6 +3,7 @@
 pub mod changes;
 pub mod engine;
 pub mod graph;
+pub mod record;
 pub mod setup;
 pub mod ui;
 

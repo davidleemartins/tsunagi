@@ -94,7 +94,7 @@ pub(super) fn details(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
             break;
         }
         if sel_src == Some(i) {
-            c.bg(l.sx, y, pdot - l.sx - 1, Bg::Sel);
+            c.sel(l.sx, y, pdot - l.sx - 1);
         }
         let k = src_cols(l, m);
         c.put(
@@ -169,7 +169,7 @@ pub(super) fn details(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
     let mut outs: Vec<PortRow> = vec![];
     for (i, o) in m.listen.iter().enumerate() {
         if ls.is_some_and(|r| app.listen_rows().get(r).and_then(|r| r.item()) == Some(i)) {
-            c.bg(l.mx + 5, oy, l.mw - 4, Bg::Sel);
+            c.sel(l.mx + 5, oy, l.mw - 4);
         }
         c.put(
             l.mx + 5,

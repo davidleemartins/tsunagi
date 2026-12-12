@@ -10,8 +10,11 @@ pub(super) fn footer(c: &mut Canvas, app: &App, l: &Lay) {
         K::Plain
     };
     let n = c.put_fit(2, y, &app.status.0, l.w - 4, main);
-    if !app.status.1.is_empty() {
-        c.put_fit(2 + n + 3, y, &app.status.1, l.w - 7 - n, K::Dim);
+    // The second half shows only when all of it fits.
+    let room = l.w - 7 - n;
+    let rest = app.status.1.chars().count() as i32;
+    if rest > 0 && room >= rest {
+        c.put_fit(2 + n + 3, y, &app.status.1, room, K::Dim);
     }
     if let Err(e) = &app.saved {
         c.put_fit(
@@ -44,7 +47,6 @@ pub(super) fn footer(c: &mut Canvas, app: &App, l: &Lay) {
 /// The keys at the bottom: the ones that work on the row you're on, most
 /// useful first. Narrow windows show fewer and shorter ones.
 pub(super) fn footer_keys(app: &App, wide: bool) -> Vec<(&'static str, &'static str)> {
-    const CHANNEL: (&str, &str) = ("1-9", "channel (3 = pair 3 4)");
     let row = match app.focus {
         Focus::Sources => app.selected_source_row(),
         Focus::Listen => app.selected_listen_row(),
@@ -55,12 +57,10 @@ pub(super) fn footer_keys(app: &App, wide: bool) -> Vec<(&'static str, &'static 
         match row {
             Some(Row::Item(_)) if on_chan => vec![
                 ("⏎", "pick channels"),
-                CHANNEL,
                 ("←", "back to the name"),
                 ("→", "next column"),
             ],
             Some(Row::Item(i)) => vec![
-                CHANNEL,
                 ("⏎", "open"),
                 if app.focus == Focus::Listen && app.open_listen == Some(i) {
                     ("→", "next column")
@@ -91,14 +91,20 @@ pub(super) fn footer_keys(app: &App, wide: bool) -> Vec<(&'static str, &'static 
                 ("x", "clear this side"),
                 ("esc", "close"),
             ],
+            Some(Row::Record) if app.rec.is_some() => {
+                vec![("r", "stop recording"), ("tab", "next column")]
+            }
+            Some(Row::Record) => vec![
+                ("⏎", "record settings"),
+                ("r", "start recording"),
+                ("tab", "next column"),
+            ],
             Some(Row::Add) | None => vec![("⏎", add), ("tab", "next column")],
         }
     };
     let mut v: Vec<(&'static str, &'static str)> = if app.details && wide {
         vec![
-            ("↑↓", "move"),
             ("s", "output or mic"),
-            CHANNEL,
             ("⏎", "open"),
             ("a", "add"),
             ("t", "separate tracks"),
@@ -111,7 +117,6 @@ pub(super) fn footer_keys(app: &App, wide: bool) -> Vec<(&'static str, &'static 
                     vec![("⏎", "new mix"), ("tab", "next column")]
                 } else {
                     vec![
-                        ("↑↓", "pick a mix"),
                         ("tab", "next column"),
                         ("space", "mix on or off"),
                         ("n", "new mix"),
@@ -126,7 +131,7 @@ pub(super) fn footer_keys(app: &App, wide: bool) -> Vec<(&'static str, &'static 
                     .is_some_and(|m| app.row(Focus::Channels) < m.pairs as usize);
                 if on_pair {
                     vec![
-                        ("⏎", "what goes in and who hears it"),
+                        ("⏎", "what's in it"),
                         ("c", "add pair"),
                         ("x", "remove last pair"),
                         ("- +", "mix volume"),
@@ -140,23 +145,29 @@ pub(super) fn footer_keys(app: &App, wide: bool) -> Vec<(&'static str, &'static 
         }
     };
     if wide {
-        v.push(("?", "all keys"));
+        v.push(("?", "keys & settings"));
         v.push(("q", "close"));
     } else {
         // Short words so the important keys still fit.
         for k in v.iter_mut() {
             k.1 = match k.1 {
-                "channel (3 = pair 3 4)" => "channel",
-                "what goes in and who hears it" => "list",
+                "what's in it" => "list",
                 "channel on or off for this side" => "channel",
                 "back to the name" => "name",
                 "mix on or off" => "on/off",
                 "on or off" => "on/off",
                 "next column" => "next",
+                "remove last pair" => "remove last",
+                "by 1%" => "1%",
                 d => d,
             };
+            if *k == ("- +", "volume") {
+                *k = ("-+", "vol");
+            } else if *k == ("- +", "mix volume") {
+                *k = ("-+", "mix vol");
+            }
         }
-        v.push(("?", "keys"));
+        v.push(("?", "help"));
     }
     v
 }

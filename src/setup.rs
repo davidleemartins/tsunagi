@@ -18,8 +18,149 @@ pub const NODE_PREFIX: &str = "tsunagi.";
 pub struct Setup {
     #[serde(default = "one")]
     pub version: u32,
+    /// The choices on the keys & settings screen. Saved only when one of
+    /// them isn't the default.
+    #[serde(default, skip_serializing_if = "Settings::is_default")]
+    pub settings: Settings,
     #[serde(default, rename = "mix")]
     pub mixes: Vec<Mix>,
+}
+
+/// How the item the cursor is on stands out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Highlight {
+    /// A yellow line round it.
+    Outline,
+    /// A yellow mark at each end.
+    Marks,
+    /// The line where there's room for it, the marks where lines touch.
+    #[default]
+    Both,
+    /// Only the plain highlight.
+    None,
+}
+
+impl Highlight {
+    pub const ALL: [Highlight; 4] = [
+        Highlight::Outline,
+        Highlight::Marks,
+        Highlight::Both,
+        Highlight::None,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Highlight::Outline => "Outline",
+            Highlight::Marks => "Marks",
+            Highlight::Both => "Both",
+            Highlight::None => "None",
+        }
+    }
+    pub fn note(self) -> &'static str {
+        match self {
+            Highlight::Outline => "a line round what you're on",
+            Highlight::Marks => "a yellow mark at each end",
+            Highlight::Both => "outline, marks at the joins",
+            Highlight::None => "the plain highlight only",
+        }
+    }
+}
+
+/// What recordings are saved as. All of them are WAV files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum RecordFormat {
+    #[serde(rename = "16-bit")]
+    Int16,
+    #[default]
+    #[serde(rename = "24-bit")]
+    Int24,
+    #[serde(rename = "32-bit float")]
+    Float32,
+}
+
+impl RecordFormat {
+    pub const ALL: [RecordFormat; 3] = [
+        RecordFormat::Int16,
+        RecordFormat::Int24,
+        RecordFormat::Float32,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            RecordFormat::Int16 => "16-bit",
+            RecordFormat::Int24 => "24-bit",
+            RecordFormat::Float32 => "32-bit float",
+        }
+    }
+    /// Bytes per sample in the file.
+    pub fn bytes(self) -> usize {
+        match self {
+            RecordFormat::Int16 => 2,
+            RecordFormat::Int24 => 3,
+            RecordFormat::Float32 => 4,
+        }
+    }
+}
+
+/// The record folder when none is set.
+pub const RECORD_FOLDER: &str = "~/Music/Tsunagi";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Settings {
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub highlight: Highlight,
+    /// Where recordings go. `~` stands for the home folder.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub record_folder: String,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub record_format: RecordFormat,
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+impl Settings {
+    fn is_default(&self) -> bool {
+        *self == Settings::default()
+    }
+
+    /// The record folder as written (with `~`), for the screen.
+    pub fn folder_text(&self) -> &str {
+        if self.record_folder.is_empty() {
+            RECORD_FOLDER
+        } else {
+            &self.record_folder
+        }
+    }
+
+    /// The record folder as a real path, with `~` turned into the home folder.
+    pub fn folder_path(&self) -> PathBuf {
+        expand_home(self.folder_text())
+    }
+}
+
+/// `~` or `~/x` to the home folder.
+pub fn expand_home(p: &str) -> PathBuf {
+    if (p == "~" || p.starts_with("~/"))
+        && let Some(h) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(h).join(p.trim_start_matches('~').trim_start_matches('/'));
+    }
+    PathBuf::from(p)
+}
+
+/// A path for the screen, with the home folder written as `~`.
+pub fn tilde(p: &Path) -> String {
+    if let Some(h) = std::env::var_os("HOME") {
+        let h = PathBuf::from(h);
+        if let Ok(rest) = p.strip_prefix(&h) {
+            if rest.as_os_str().is_empty() {
+                return "~".into();
+            }
+            return format!("~/{}", rest.display());
+        }
+    }
+    p.display().to_string()
 }
 
 fn one() -> u32 {
@@ -45,6 +186,7 @@ impl Default for Setup {
     fn default() -> Self {
         Setup {
             version: 1,
+            settings: Settings::default(),
             mixes: vec![],
         }
     }
@@ -570,6 +712,27 @@ mod tests {
         off.on = false;
         s.mixes.push(off);
         s
+    }
+
+    #[test]
+    fn settings_saved_only_when_changed() {
+        let mut s = sample();
+        assert!(!to_text(&s).contains("[settings]"));
+        s.settings.highlight = Highlight::Marks;
+        s.settings.record_format = RecordFormat::Float32;
+        s.settings.record_folder = "~/Podcasts".into();
+        let text = to_text(&s);
+        assert!(text.contains("highlight = \"marks\""), "{text}");
+        assert!(text.contains("record_format = \"32-bit float\""), "{text}");
+        let back: Setup = toml::from_str(&text).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(Settings::default().folder_text(), "~/Music/Tsunagi");
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(
+            expand_home("~/Music/Tsunagi"),
+            PathBuf::from(&home).join("Music/Tsunagi")
+        );
+        assert_eq!(tilde(&PathBuf::from(&home).join("a b")), "~/a b");
     }
 
     #[test]

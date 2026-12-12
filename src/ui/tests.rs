@@ -581,3 +581,204 @@ fn s_switches_output_and_mic_in_details() {
     assert_eq!(app.status.0, "Stream Mix is a mic now");
     assert!(app.apply);
 }
+
+/// A podcast: a mono USB mic, the caller in Firefox, music and sound
+/// effects, each on a pair, all heard on headphones.
+pub(crate) fn podcast() -> App {
+    let mut setup = Setup::default();
+    setup.settings.record_folder = std::env::temp_dir()
+        .join(format!("tsunagi-rec-test-{}", std::process::id()))
+        .to_string_lossy()
+        .into_owned();
+    let mut m = Mix::new("Podcast", "podcast", MixKind::Output);
+    m.on = true;
+    m.pairs = 4;
+    let src = |name: &str, what: &str, by: MatchBy, ch: u8| {
+        let mut s = Source::new(name, what, by);
+        s.strip.left = vec![ch];
+        s.strip.right = vec![ch + 1];
+        s
+    };
+    m.add_source(src("My mic", "alsa_input.usb", MatchBy::Device, 1));
+    m.add_source(src("Caller", "Firefox", MatchBy::App, 3));
+    m.add_source(src("Music", "Strawberry", MatchBy::App, 5));
+    m.add_source(src("Sound effects", "mpv", MatchBy::App, 7));
+    let mut hp = Listen::new("Headphones", "hp");
+    hp.strip.left = vec![1, 3, 5, 7];
+    hp.strip.right = vec![2, 4, 6, 8];
+    m.add_listen(hp);
+    setup.mixes.push(m);
+    let mut app = App::new(setup, PathBuf::from("/nonexistent/setup.toml"));
+    let mut g = Graph::default();
+    g.nodes.insert(1, node(1, "hp", "Audio/Sink", "Headphones"));
+    g.nodes
+        .insert(5, node(5, "alsa_input.usb", "Audio/Source", "USB Mic"));
+    for (id, app_name) in [(2, "Firefox"), (3, "Strawberry"), (4, "mpv")] {
+        let mut n = node(id, &format!("s{id}"), "Stream/Output/Audio", "");
+        n.app = app_name.into();
+        g.nodes.insert(id, n);
+    }
+    g.ports.insert(
+        50,
+        Port {
+            id: 50,
+            node: 5,
+            dir: Dir::Out,
+            channel: "MONO".into(),
+            name: "capture_MONO".into(),
+            index: 0,
+            monitor: false,
+        },
+    );
+    app.snap.graph = g;
+    app
+}
+
+#[test]
+fn record_box_lists_one_file_per_pair() {
+    let mut app = podcast();
+    app.focus = Focus::Listen;
+    // Headphones, Record, + add.
+    assert_eq!(app.listen_rows(), vec![Row::Item(0), Row::Record, Row::Add]);
+    app.cur[Focus::Listen.index()] = 1;
+    press(&mut app, Kc::Enter);
+    assert_eq!(app.dialog, Some(Dialog::Record { sel: 2, yes: true }));
+    let v = rec::view(&app, &app.setup.mixes[0]);
+    let files: Vec<&str> = v.rows.iter().map(|r| r.file.as_str()).collect();
+    assert_eq!(
+        files,
+        ["My mic.wav", "Caller.wav", "Music.wav", "Sound effects.wav"]
+    );
+    assert!(v.rows[0].mono && !v.rows[1].mono);
+    assert!(v.rows.iter().all(|r| !r.silent));
+    assert_eq!(v.mixed_file, "Podcast.wav");
+    // The folder isn't there yet: the only warning.
+    assert_eq!(v.warnings.len(), 1, "{:?}", v.warnings);
+    assert!(v.warnings[0].contains("isn't there yet"));
+    for (w, h) in [(116, 29), (80, 24)] {
+        let t = crate::ui::draw::draw(&app, w, h).text();
+        assert!(t.contains("Record Podcast"), "{t}");
+        assert!(t.contains("Sound effects.wav"), "{t}");
+        assert!(t.contains("Start recording"), "{t}");
+    }
+}
+
+#[test]
+fn record_box_warns_but_never_blocks() {
+    let mut app = podcast();
+    {
+        let m = &mut app.setup.mixes[0];
+        // Sound effects onto the music's pair; jingles that aren't playing.
+        m.sources[3].strip.left = vec![5];
+        m.sources[3].strip.right = vec![6];
+        let mut j = Source::new("Jingles", "Jingle Player", MatchBy::App);
+        j.strip.left = vec![7];
+        j.strip.right = vec![8];
+        m.add_source(j);
+        m.listen.clear();
+    }
+    let v = rec::view(&app, &app.setup.mixes[0]);
+    let w = v.warnings.join("\n");
+    assert!(w.contains("Music and Sound effects share 5 6"), "{w}");
+    assert!(
+        w.contains("Jingles isn't playing, so the 7 8 file is silent"),
+        "{w}"
+    );
+    assert!(w.contains("Nothing in Listen on hears"), "{w}");
+    assert!(v.rows[3].silent);
+    // Every warning still fits at 80 × 24, or says there are more.
+    app.dialog = Some(Dialog::Record { sel: 2, yes: true });
+    let t = crate::ui::draw::draw(&app, 80, 24).text();
+    assert!(t.contains("Start recording"), "{t}");
+    assert!(
+        t.contains("more warnings") || t.contains("isn't there yet"),
+        "{t}"
+    );
+}
+
+#[test]
+fn starting_and_stopping_a_recording() {
+    let mut app = podcast();
+    app.open_record(); // ⏎ on the Record row
+    press(&mut app, Kc::Up); // the mixed file tick
+    press(&mut app, Kc::Char(' '));
+    assert!(app.rec_mixed);
+    press(&mut app, Kc::Enter);
+    assert!(app.dialog.is_none());
+    let Some(Cmd::Record { mix_id, plan }) = app.cmds.pop() else {
+        panic!("no record command")
+    };
+    assert_eq!(mix_id, "podcast");
+    assert_eq!(plan.channels, 8);
+    assert_eq!(plan.files.len(), 5);
+    assert_eq!(
+        plan.files[0].take,
+        crate::record::Take::Pair {
+            pair: 1,
+            mono: true
+        }
+    );
+    assert_eq!(plan.files[4].take, crate::record::Take::Mixed);
+    app.on_recording(Ok(()));
+    assert!(app.status.0.starts_with("Recording Podcast: 5 files"));
+    // Things that would remake the mix wait.
+    for k in ['c', 't', 'd'] {
+        press(&mut app, Kc::Char(k));
+        assert_eq!(app.status.0, "Stop recording first");
+        assert!(app.dialog.is_none());
+    }
+    assert_eq!(app.setup.mixes[0].pairs, 4);
+    app.on_rec_news(crate::record::News::Progress {
+        secs: 724.0,
+        bytes: 1_000_000,
+    });
+    app.on_rec_news(crate::record::News::TooLoud {
+        pair: 1,
+        secs: 723.0,
+    });
+    assert!(
+        app.status
+            .0
+            .starts_with("⚠ My mic on 1 2 hit the top at 12:03")
+    );
+    let t = crate::ui::draw::draw(&app, 116, 29).text();
+    assert!(t.contains("● REC 12:04"), "{t}");
+    assert!(t.contains("too loud"), "{t}");
+    assert!(t.contains("5 files, r stops"), "{t}");
+    // r asks first, and Keep going is picked.
+    press(&mut app, Kc::Char('r'));
+    assert_eq!(app.dialog, Some(Dialog::StopRec { yes: false }));
+    let t = crate::ui::draw::draw(&app, 80, 24).text();
+    assert!(t.contains("12 minutes so far"), "{t}");
+    assert!(t.contains("Podcast.wav (everything mixed)"), "{t}");
+    press(&mut app, Kc::Enter);
+    assert!(app.rec.is_some());
+    press(&mut app, Kc::Char('r'));
+    press(&mut app, Kc::Char('y'));
+    assert!(matches!(app.cmds.pop(), Some(Cmd::StopRecord)));
+    app.on_rec_news(crate::record::News::Done {
+        files: vec![PathBuf::from("a"); 5],
+        secs: 2537.0,
+        bytes: 1_600_000_000,
+        dropped: 0,
+    });
+    assert!(app.rec.is_none());
+    assert!(
+        app.status.0.starts_with("Saved 5 files in"),
+        "{:?}",
+        app.status
+    );
+    assert_eq!(app.status.1, "42 min 17 s, 1.6 GB");
+}
+
+#[test]
+fn a_failed_start_says_why() {
+    let mut app = podcast();
+    // r starts right away, with the last choices.
+    press(&mut app, Kc::Char('r'));
+    assert!(app.dialog.is_none());
+    assert!(matches!(app.cmds.last(), Some(Cmd::Record { .. })));
+    app.on_recording(Err("can't write to ~/x: not allowed".into()));
+    assert!(app.rec.is_none());
+    assert!(app.status.0.contains("not allowed"));
+}

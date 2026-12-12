@@ -96,9 +96,36 @@ cp "$repo/docs/demo/setup.toml" "$work/setup.toml"
 def=$(pw-metadata 0 default.audio.sink 2>/dev/null | grep -o '"name":"[^"]*"' | head -1)
 [[ $def == '"name":"headphones"' ]] && ok "default output untouched" || bad "default output is now $def"
 
+# 5. Recording: one file per pair and a mixed one, with sound in the right
+# places, and nothing left behind after.
+mkdir -p "$work/rec"
+pw-play --target usb_mic_feed "$work/talk.wav" &
+sleep 1
+"$bin" --headless --config "$work/setup.toml" --for 5 --record "$work/rec" > "$work/rec.log" 2>&1 \
+    && ok "recording ran" || bad "recording ran"
+python3 - "$work/rec" <<'PY' && ok "recorded files look right" || bad "recorded files look right"
+import glob, math, sys, wave
+files = sorted(glob.glob(sys.argv[1] + "/*.wav"))
+assert len(files) == 3, files
+def rms(path):
+    w = wave.open(path)
+    assert w.getnchannels() == 2 and w.getsampwidth() == 3, path
+    assert w.getnframes() > w.getframerate() * 3, path
+    d = w.readframes(w.getnframes())
+    s = [int.from_bytes(d[i:i + 3], "little", signed=True) / 8388608 for i in range(0, len(d), 3)]
+    return math.sqrt(sum(v * v for v in s) / len(s))
+levels = {f.rsplit("/", 1)[1]: rms(f) for f in files}
+print(levels)
+assert all(v > 0.01 for v in levels.values()), levels
+PY
+grep -q " 0 dropped" "$work/rec.log" && ok "no sound dropped" || bad "sound dropped while recording"
+sleep 1
+[[ $(count_nodes) == 0 ]] && ok "nothing left after recording" || bad "nodes left after recording"
+
 if [[ $fail != 0 ]]; then
     echo "--- run log"; cat "$work/run.log"
     echo "--- dump"; cat "$work/dump.txt"
+    echo "--- recording log"; cat "$work/rec.log" 2> /dev/null || true
     exit 1
 fi
 echo "all good"

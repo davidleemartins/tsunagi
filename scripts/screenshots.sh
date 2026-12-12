@@ -73,3 +73,13 @@ keys Escape
 t resize-window -t shots -x 80 -y 24
 shot narrow
 keys q Enter
+sleep 1
+
+# The record box, from a fresh start: Listen on, down to Record, ⏎.
+t kill-session -t shots
+t -f /dev/null new-session -d -s shots -x 116 -y 29 \
+    "$repo/target/release/tsunagi --config $work/setup.toml; sleep 30"
+sleep 2
+keys Tab Tab Tab Down Down Enter
+shot record
+keys Escape q Enter

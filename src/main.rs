@@ -20,6 +20,8 @@ Options:
   --config PATH           use this setup file instead of
                           ~/.config/tsunagi/setup.toml
   --for SECS              with --headless: stop after SECS seconds
+  --record FOLDER         with --headless: record the first mix that's on,
+                          one file per pair and one mixed file
   --wait-for-route        only wire a new app after your sound settings have
                           given it its normal route
   --version               print the version
@@ -30,6 +32,7 @@ struct Args {
     mode: Mode,
     config: Option<PathBuf>,
     run_for: Option<u64>,
+    record: Option<PathBuf>,
     wait_for_route: bool,
 }
 
@@ -46,6 +49,7 @@ fn parse_args() -> Result<Args, String> {
         mode: Mode::Screen,
         config: None,
         run_for: None,
+        record: None,
         wait_for_route: false,
     };
     let mut it = std::env::args().skip(1);
@@ -62,6 +66,7 @@ fn parse_args() -> Result<Args, String> {
                         .map_err(|_| format!("--for: {v} isn't a number"))?,
                 );
             }
+            "--record" => a.record = Some(it.next().ok_or("--record needs a folder")?.into()),
             "--wait-for-route" => a.wait_for_route = true,
             "--version" | "-V" => {
                 println!("tsunagi {}", env!("CARGO_PKG_VERSION"));
@@ -139,7 +144,12 @@ fn headless(args: &Args, path: &std::path::Path) -> anyhow::Result<()> {
         setup.mixes.len(),
         path.display()
     );
+    let rec_plan = args.record.as_ref().map(|dir| record_plan(&setup, dir));
     engine.send(Cmd::Apply(setup));
+    if let Some(p) = rec_plan {
+        let (mix_id, plan) = p?;
+        engine.send(Cmd::Record { mix_id, plan });
+    }
     // Pick up changes to the setup file while running (handy for testing).
     let mtime = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     let mut seen = mtime(path);
@@ -174,11 +184,39 @@ fn headless(args: &Args, path: &std::path::Path) -> anyhow::Result<()> {
                 }
             }
             Some(Event::Problem(p)) => eprintln!("problem: {p}"),
+            Some(Event::Recording(r)) => match r {
+                Ok(()) => println!("recording"),
+                Err(e) => anyhow::bail!("couldn't start recording: {e}"),
+            },
+            Some(Event::Rec(tsunagi::record::News::TooLoud { pair, secs })) => {
+                println!("pair {pair} hit the top at {secs:.1} s");
+            }
+            Some(Event::Rec(tsunagi::record::News::Failed(e))) => eprintln!("problem: {e}"),
             Some(Event::Stopped) => {
                 println!("stopped");
                 return Ok(());
             }
             _ => {}
+        }
+    }
+    if args.record.is_some() {
+        engine.send(Cmd::StopRecord);
+        // Wait for the writer to finish its files.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if let Some(Event::Rec(tsunagi::record::News::Done {
+                files,
+                secs,
+                bytes,
+                dropped,
+            })) = engine.wait(Duration::from_millis(100))
+            {
+                println!("recorded {secs:.2} s, {bytes} bytes, {dropped} dropped:");
+                for f in files {
+                    println!("  {}", f.display());
+                }
+                break;
+            }
         }
     }
     if let Some(s) = last {
@@ -191,6 +229,41 @@ fn headless(args: &Args, path: &std::path::Path) -> anyhow::Result<()> {
     engine.stop();
     println!("stopped");
     Ok(())
+}
+
+/// For `--record`: every pair of the first mix that's on, plus a mixed file.
+fn record_plan(
+    setup: &setup::Setup,
+    dir: &std::path::Path,
+) -> anyhow::Result<(String, tsunagi::record::Plan)> {
+    use tsunagi::record::{FileSpec, Plan, Take, file_safe, stamp};
+    let Some(m) = setup.mixes.iter().find(|m| m.on) else {
+        anyhow::bail!("--record: no mix is on");
+    };
+    let st = stamp();
+    let name = file_safe(&m.name);
+    let mut files: Vec<FileSpec> = (1..=m.pairs)
+        .map(|p| FileSpec {
+            path: dir.join(format!("{st} {name} {} {}.wav", p * 2 - 1, p * 2)),
+            take: Take::Pair {
+                pair: p,
+                mono: false,
+            },
+        })
+        .collect();
+    files.push(FileSpec {
+        path: dir.join(format!("{st} {name}.wav")),
+        take: Take::Mixed,
+    });
+    Ok((
+        m.id.clone(),
+        Plan {
+            folder: dir.to_path_buf(),
+            files,
+            format: setup.settings.record_format,
+            channels: m.channels() as usize,
+        },
+    ))
 }
 
 fn dump() -> anyhow::Result<()> {

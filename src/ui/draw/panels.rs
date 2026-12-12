@@ -18,7 +18,7 @@ pub(super) fn mixes_panel(c: &mut Canvas, app: &App, l: &Lay) {
     let mut y = l.top;
     for (i, m) in app.setup.mixes.iter().enumerate() {
         if s == Some(i) {
-            c.bg(1, y, 21, Bg::Sel);
+            c.sel(1, y, 21);
         }
         if i == app.mix {
             c.put(2, y, "▸", K::Key);
@@ -39,7 +39,7 @@ pub(super) fn mixes_panel(c: &mut Canvas, app: &App, l: &Lay) {
     }
     y += 1;
     if s == Some(app.setup.mixes.len()) {
-        c.bg(1, y, 21, Bg::Sel);
+        c.sel(1, y, 21);
     }
     c.put(2, y, "+ new mix  ", K::Dim);
     c.put(13, y, "n", K::Key);
@@ -138,7 +138,7 @@ pub(super) fn mix_tabs(c: &mut Canvas, app: &App, l: &Lay) {
             x += c.put(x, 1, &t, K::On);
         }
         if s == Some(i) {
-            c.bg(start, 1, x - start, Bg::Sel);
+            c.sel(start, 1, x - start);
         }
         x += 4;
         if x > l.w - 14 {
@@ -149,7 +149,7 @@ pub(super) fn mix_tabs(c: &mut Canvas, app: &App, l: &Lay) {
     x += c.put(x, 1, "+ new  ", K::Dim);
     x += c.put(x, 1, "n", K::Key);
     if s == Some(app.setup.mixes.len()) {
-        c.bg(start, 1, x - start, Bg::Sel);
+        c.sel(start, 1, x - start);
     }
 }
 
@@ -245,20 +245,18 @@ pub(super) fn sources(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) -> i32 {
         match *r {
             Row::Item(i) => {
                 let src = &m.sources[i];
-                if selected {
-                    c.bg(l.sx, y, l.sw + 1, Bg::Sel);
+                if selected && !app.on_chan() {
+                    c.sel(l.sx, y, l.sw + 1);
                 }
                 source_line(c, app, l, &k, m, i, src, y);
                 if dim_all || !src.strip.on {
                     c.dim(l.sx, y, l.sw + 1);
                 }
                 if selected && app.on_chan() {
-                    // The cursor is on "→ 3 4": the row goes quiet and the
-                    // channels light up.
-                    c.bg(l.sx, y, l.sw + 1, Bg::Cur);
+                    // The cursor is on "→ 3 4": only the channels light up.
                     let n = (src.strip.route_text().chars().count() as i32).min(k.route_w);
                     let w = (n + 4).min(l.sx + l.sw + 1 - (k.arrow - 1));
-                    c.bg(k.arrow - 1, y, w, Bg::Sel);
+                    c.sel(k.arrow - 1, y, w);
                 }
                 y += 1;
                 if app.open_source != Some(i) {
@@ -268,7 +266,7 @@ pub(super) fn sources(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) -> i32 {
             Row::Side(i, right) => {
                 let src = &m.sources[i];
                 if selected {
-                    c.bg(l.sx, y, l.sw + 1, Bg::Sel);
+                    c.sel(l.sx, y, l.sw + 1);
                 }
                 c.put(
                     k.name + 2,
@@ -299,7 +297,7 @@ pub(super) fn sources(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) -> i32 {
             Row::Level(i) => {
                 let src = &m.sources[i];
                 if selected {
-                    c.bg(l.sx, y, l.sw + 1, Bg::Sel);
+                    c.sel(l.sx, y, l.sw + 1);
                 }
                 let w = l.sx + l.sw - k.name;
                 level_line(
@@ -315,7 +313,7 @@ pub(super) fn sources(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) -> i32 {
             }
             Row::Balance(i) => {
                 if selected {
-                    c.bg(l.sx, y, l.sw + 1, Bg::Sel);
+                    c.sel(l.sx, y, l.sw + 1);
                 }
                 let w = l.sx + l.sw - k.name;
                 balance_line(c, k.name, y, w, m.sources[i].strip.balance);
@@ -323,12 +321,13 @@ pub(super) fn sources(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) -> i32 {
             }
             Row::Add => {
                 if selected {
-                    c.bg(l.sx, y, l.sw + 1, Bg::Sel);
+                    c.sel(l.sx, y, l.sw + 1);
                 }
                 let n = c.put(l.sx + 2, y, "+ add source  ", K::Dim);
                 c.put(l.sx + 2 + n, y, "a", K::Key);
                 y += 1;
             }
+            Row::Record => {}
         }
     }
     y
@@ -455,17 +454,29 @@ pub(super) fn channels(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
             &format!("└{}┘", "─".repeat(bw as usize - 2)),
             K::Dim,
         );
-        if crate::ui::pair_unheard(m, p) {
+        if app
+            .rec
+            .as_ref()
+            .is_some_and(|r| r.mix_id == m.id && r.loud(p))
+        {
+            c.put_fit(l.cx + 1, y + 2, " too loud ", bw - 2, K::Bad);
+        } else if crate::ui::pair_unheard(m, p) {
             c.put_fit(l.cx + 1, y + 2, " not heard ", bw - 2, K::Bad);
         }
         if s == Some(p as usize - 1) {
-            c.bg(l.cx + 1, y + 1, bw - 2, Bg::Sel);
+            c.sel(l.cx + 1, y + 1, bw - 2);
+            c.set_spot(Spot::Box {
+                x0: l.cx,
+                y0: y,
+                x1: l.cx + bw - 1,
+                y1: y + 2,
+            });
         }
         y += 4;
     }
     if m.pairs < crate::setup::MAX_PAIRS && y <= l.bottom {
         if s == Some(m.pairs as usize) {
-            c.bg(l.cx, y, bw, Bg::Sel);
+            c.sel(l.cx, y, bw);
         }
         let label = if l.wide { "+ add pair  " } else { "+ pair  " };
         let n = c.put(l.cx, y, label, K::Dim);
@@ -495,8 +506,8 @@ pub(super) fn listen(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
             break;
         }
         let selected = s == Some(ri);
-        if selected {
-            c.bg(l.mx, y, l.mw + 1, Bg::Sel);
+        if selected && !(app.on_chan() && matches!(r, Row::Item(_))) {
+            c.sel(l.mx, y, l.mw + 1);
         }
         match *r {
             Row::Item(i) => {
@@ -524,16 +535,29 @@ pub(super) fn listen(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
                 }
                 y += 1;
                 if app.open_listen != Some(i) {
-                    let t = if here {
+                    let all = m.pairs > 1
+                        && (1..=m.pairs).all(|p| {
+                            o.strip.left.contains(&(p * 2 - 1)) && o.strip.right.contains(&(p * 2))
+                        });
+                    let t = if here && all {
+                        "hears all".to_string()
+                    } else if here {
                         format!("hears {}", hears_text(o))
                     } else {
                         "not plugged in".into()
                     };
                     let n = c.put_fit(l.mx + 6, y, &t, vx - l.mx - 7, K::Dim);
                     if selected && app.on_chan() {
-                        c.bg(l.mx, y - 1, l.mw + 1, Bg::Cur);
-                        c.bg(l.mx, y, l.mw + 1, Bg::Cur);
-                        c.bg(l.mx + 5, y, n + 2, Bg::Sel);
+                        // Only the channels light up.
+                        c.sel(l.mx + 5, y, n + 2);
+                    } else if selected {
+                        // The outline goes round both lines of the output.
+                        c.set_spot(Spot::Rows {
+                            x: l.mx,
+                            y: y - 1,
+                            w: l.mw + 1,
+                            h: 2,
+                        });
                     }
                     if o.strip.mute {
                         c.put(vx, y, "mute", K::Bad);
@@ -583,6 +607,36 @@ pub(super) fn listen(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
             Row::Balance(i) => {
                 balance_line(c, l.mx + 6, y, l.mw - 6, m.listen[i].strip.balance);
                 y += 1;
+            }
+            Row::Record => {
+                let rec = app.rec.as_ref().filter(|r| r.mix_id == m.id);
+                if let Some(r) = rec {
+                    c.put(l.mx + 1, y, "● REC", K::Bad);
+                    c.put(l.mx + 7, y, "Record", K::Title);
+                    let t = crate::record::clock(r.secs);
+                    let n = t.chars().count() as i32;
+                    c.put(l.mx + l.mw - n, y, &t, K::Bad);
+                    let t = format!("{}, r stops", plural_files(r.files()));
+                    c.put_fit(l.mx + 7, y + 1, &t, l.mw - 7, K::Dim);
+                } else {
+                    c.put(l.mx + 1, y, "○", K::Dim);
+                    c.put(l.mx + 7, y, "Record", K::Title);
+                    c.put(l.mx + l.mw - 1, y, "r", K::Key);
+                    c.put_fit(l.mx + 7, y + 1, "one file per pair", l.mw - 7, K::Dim);
+                    if !m.on {
+                        c.dim(l.mx, y, l.mw + 1);
+                    }
+                }
+                if selected {
+                    c.sel(l.mx, y + 1, l.mw + 1);
+                    c.set_spot(Spot::Rows {
+                        x: l.mx,
+                        y,
+                        w: l.mw + 1,
+                        h: 2,
+                    });
+                }
+                y += 3;
             }
             Row::Add => {
                 let label = if l.wide {
@@ -730,23 +784,49 @@ pub(super) fn mic_summary(c: &mut Canvas, app: &App, l: &Lay, m: &Mix, y: i32) {
         .iter()
         .filter(|s| s.strip.on && s.by == MatchBy::App)
     {
-        let recording = g.nodes.values().any(|n| {
-            !n.ours
-                && n.class == "Stream/Input/Audio"
-                && (n.app == s.match_name || n.name == s.match_name)
-        });
-        if !recording || yy + 2 > l.bottom {
+        let mics: Vec<&crate::graph::Node> = g
+            .nodes
+            .values()
+            .filter(|n| {
+                !n.ours
+                    && n.class == "Stream/Input/Audio"
+                    && (n.app == s.match_name || n.name == s.match_name)
+            })
+            .collect();
+        if mics.is_empty() || yy + 2 > l.bottom {
             continue;
         }
-        let lines = [
-            format!(
-                "⚠ {} is also using a mic right now, maybe for a call.",
-                s.match_name
-            ),
-            "  If the call plays there too, its sound goes into this mix, and the people on"
-                .to_string(),
-            "  the call hear themselves. Play the music from another app instead.".to_string(),
-        ];
+        // Recording from this very mix: its own sound goes back into the call.
+        let mix_node = g.node_by_name(&m.node_name()).map(|n| n.id);
+        let echo = mix_node.is_some_and(|id| {
+            g.links
+                .values()
+                .any(|lk| lk.out_node == id && mics.iter().any(|n| n.id == lk.in_node))
+        });
+        let lines = if echo {
+            [
+                format!(
+                    "⚠ {} uses {} as its mic, and {} is also in {}.",
+                    s.name, m.name, s.name, m.name
+                ),
+                "  The caller's voice goes back into the call, so they hear themselves."
+                    .to_string(),
+                format!(
+                    "  Take {} out of {}. To record the caller, use an output mix.",
+                    s.name, m.name
+                ),
+            ]
+        } else {
+            [
+                format!(
+                    "⚠ {} is also using a mic right now, maybe for a call.",
+                    s.match_name
+                ),
+                "  If the call plays there too, its sound goes into this mix, and the people on"
+                    .to_string(),
+                "  the call hear themselves. Play the music from another app instead.".to_string(),
+            ]
+        };
         for (j, t) in lines.iter().enumerate() {
             c.put_fit(x, yy + j as i32, t, maxw, K::Bad);
         }

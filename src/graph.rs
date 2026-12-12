@@ -260,6 +260,11 @@ pub fn source_meter_name(mix: &Mix, id: u32) -> String {
 
 /// Links every port in `from` to a stereo meter: odd channels to its left,
 /// even channels to its right.
+/// The node that records a mix.
+pub fn rec_name(mix: &Mix) -> String {
+    format!("{}.rec", mix.node_name())
+}
+
 fn link_meter(p: &mut Plan, g: &Graph, from: &[&Port], meter: &str) {
     let Some(m) = g.node_by_name(meter).filter(|n| n.ours) else {
         return;
@@ -312,7 +317,13 @@ pub struct Plan {
 /// `ours` is the set of links Tsunagi already made, so they aren't mistaken
 /// for an app's own route. With `wait_for_route`, a stream is only linked
 /// after WirePlumber has given it its normal route.
-pub fn plan(setup: &Setup, g: &Graph, ours: &BTreeSet<(u32, u32)>, wait_for_route: bool) -> Plan {
+pub fn plan(
+    setup: &Setup,
+    g: &Graph,
+    ours: &BTreeSet<(u32, u32)>,
+    recording: &BTreeSet<String>,
+    wait_for_route: bool,
+) -> Plan {
     let mut p = Plan::default();
     for mix in setup.mixes.iter().filter(|m| m.on) {
         p.mixes.push(mix.id.clone());
@@ -336,6 +347,20 @@ pub fn plan(setup: &Setup, g: &Graph, ours: &BTreeSet<(u32, u32)>, wait_for_rout
         };
         p.meters.push(meter_name(mix));
         link_meter(&mut p, g, &mix_outputs, &meter_name(mix));
+        // The recorder takes every channel, each to its own input.
+        if recording.contains(&mix.id)
+            && let Some(r) = g.node_by_name(&rec_name(mix)).filter(|n| n.ours)
+        {
+            let ins = g.sound_inputs(r);
+            for ch in 1..=mix.channels() {
+                if let (Some(o), Some(i)) = (
+                    channel_port(&mix_outputs, ch),
+                    ins.iter().find(|p| p.index + 1 == ch as u32),
+                ) {
+                    p.links.insert((o, i.id));
+                }
+            }
+        }
 
         for src in &mix.sources {
             if !src.strip.on {
@@ -573,6 +598,7 @@ pub(crate) mod tests {
     fn setup_with(mix: Mix) -> Setup {
         Setup {
             version: 1,
+            settings: Default::default(),
             mixes: vec![mix],
         }
     }
@@ -586,7 +612,13 @@ pub(crate) mod tests {
         let (lin, lout) = t.looper("tsunagi.stream.src1");
         let mut m = Mix::new("Stream", "stream", MixKind::Output);
         m.add_source(Source::new("Firefox", "Firefox", MatchBy::App));
-        let p = plan(&setup_with(m), &t.g, &BTreeSet::new(), false);
+        let p = plan(
+            &setup_with(m),
+            &t.g,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            false,
+        );
         assert_eq!(p.mixes, vec!["stream"]);
         assert_eq!(p.loops.len(), 1);
         let want: BTreeSet<_> =
@@ -608,7 +640,13 @@ pub(crate) mod tests {
         let mut s = Source::new("Firefox", "Firefox", MatchBy::App);
         crate::setup::Sides::toggle_pair(&mut s.strip, 2);
         m.add_source(s);
-        let p = plan(&setup_with(m), &t.g, &BTreeSet::new(), false);
+        let p = plan(
+            &setup_with(m),
+            &t.g,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            false,
+        );
         for x in [(afl, lin.0), (afr, lin.1), (bfl, lin.0), (bfr, lin.1)] {
             assert!(p.links.contains(&x));
         }
@@ -633,7 +671,13 @@ pub(crate) mod tests {
         let (lin, _) = t.looper("tsunagi.meet.src1");
         let mut m = Mix::new("Meet", "meet", MixKind::Mic);
         m.add_source(Source::new("Mic", "alsa_input.usb-mic", MatchBy::Device));
-        let p = plan(&setup_with(m), &t.g, &BTreeSet::new(), false);
+        let p = plan(
+            &setup_with(m),
+            &t.g,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            false,
+        );
         assert!(p.links.contains(&(m0, lin.0)));
         assert!(p.links.contains(&(m0, lin.1)));
     }
@@ -648,7 +692,13 @@ pub(crate) mod tests {
         let (lin, _) = t.looper("tsunagi.s.src1");
         let mut m = Mix::new("S", "s", MixKind::Output);
         m.add_source(Source::new("mpv", "mpv", MatchBy::App));
-        let p = plan(&setup_with(m), &t.g, &BTreeSet::new(), false);
+        let p = plan(
+            &setup_with(m),
+            &t.g,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            false,
+        );
         assert!(p.links.contains(&(fl, lin.0)));
         assert!(p.links.contains(&(fr, lin.1)));
         assert!(!p.links.iter().any(|(o, _)| *o == fc));
@@ -668,7 +718,13 @@ pub(crate) mod tests {
         l.strip.left = vec![1, 3];
         l.strip.right = vec![2, 4];
         m.add_listen(l);
-        let p = plan(&setup_with(m), &t.g, &BTreeSet::new(), false);
+        let p = plan(
+            &setup_with(m),
+            &t.g,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            false,
+        );
         let want: BTreeSet<_> = [
             (mons[0], lin.0),
             (mons[2], lin.0),
@@ -692,10 +748,22 @@ pub(crate) mod tests {
         let mut s = Source::new("Firefox", "Firefox", MatchBy::App);
         s.strip.on = false;
         m.add_source(s);
-        let p = plan(&setup_with(m.clone()), &t.g, &BTreeSet::new(), false);
+        let p = plan(
+            &setup_with(m.clone()),
+            &t.g,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            false,
+        );
         assert!(p.links.is_empty() && p.loops.is_empty());
         m.on = false;
-        let p = plan(&setup_with(m), &t.g, &BTreeSet::new(), false);
+        let p = plan(
+            &setup_with(m),
+            &t.g,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            false,
+        );
         assert!(p.mixes.is_empty());
     }
 
@@ -711,11 +779,11 @@ pub(crate) mod tests {
         let mut m = Mix::new("Stream", "stream", MixKind::Output);
         m.add_source(Source::new("Firefox", "Firefox", MatchBy::App));
         let s = setup_with(m);
-        let p = plan(&s, &t.g, &BTreeSet::new(), true);
+        let p = plan(&s, &t.g, &BTreeSet::new(), &BTreeSet::new(), true);
         assert!(!p.links.iter().any(|(o, _)| *o == fl));
         t.link(fl, hl, false);
         t.link(fr, hr, false);
-        let p = plan(&s, &t.g, &BTreeSet::new(), true);
+        let p = plan(&s, &t.g, &BTreeSet::new(), &BTreeSet::new(), true);
         assert!(p.links.iter().any(|(o, _)| *o == fl));
     }
 
@@ -754,7 +822,13 @@ pub(crate) mod tests {
         let (lin, lout) = t.looper("tsunagi.stream.src1");
         let mut m = Mix::new("Stream", "stream", MixKind::Output);
         m.add_source(Source::new("Podcast", "tsunagi.podcast", MatchBy::Device));
-        let p = plan(&setup_with(m), &t.g, &BTreeSet::new(), false);
+        let p = plan(
+            &setup_with(m),
+            &t.g,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            false,
+        );
         assert!(p.links.contains(&(ml, lin.0)));
         assert!(p.links.contains(&(lout.0, ins[0])));
     }
@@ -766,9 +840,21 @@ pub(crate) mod tests {
             m.add_source(Source::new(n, n, MatchBy::App));
         }
         let t = G::new();
-        let before = plan(&setup_with(m.clone()), &t.g, &BTreeSet::new(), false);
+        let before = plan(
+            &setup_with(m.clone()),
+            &t.g,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            false,
+        );
         m.sources.remove(0);
-        let after = plan(&setup_with(m), &t.g, &BTreeSet::new(), false);
+        let after = plan(
+            &setup_with(m),
+            &t.g,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            false,
+        );
         let names = |p: &Plan| p.loops.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
         assert_eq!(
             names(&before),

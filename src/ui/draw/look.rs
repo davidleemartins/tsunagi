@@ -25,7 +25,7 @@ fn print_screens() {
     app.dialog = None;
     app.details = false;
     for d in [
-        Dialog::Help,
+        Dialog::Help { sel: 0, edit: None },
         Dialog::Close { yes: true },
         Dialog::Reset { yes: false },
         Dialog::NewMix {
@@ -52,5 +52,60 @@ fn print_screens() {
     ] {
         app.dialog = Some(d);
         println!("{}", draw(&app, 116, 29).text());
+    }
+}
+
+/// `cargo test --lib look_rec -- --nocapture --ignored`: the recording screens.
+#[test]
+#[ignore]
+fn look_rec() {
+    let mut app = crate::ui::tests::podcast();
+    app.focus = Focus::Listen;
+    app.cur[Focus::Listen.index()] = 1;
+    for (w, h) in [(116, 29), (80, 24)] {
+        println!("{}", draw(&app, w, h).text());
+        app.dialog = Some(Dialog::Record { sel: 2, yes: true });
+        println!("{}", draw(&app, w, h).text());
+        app.dialog = None;
+    }
+    // With every warning.
+    let mut b = app.setup.clone();
+    b.mixes[0].sources[3].strip.left = vec![5];
+    b.mixes[0].sources[3].strip.right = vec![6];
+    let mut j = crate::setup::Source::new("Jingles", "Jingle Player", MatchBy::App);
+    j.strip.left = vec![7];
+    j.strip.right = vec![8];
+    b.mixes[0].add_source(j);
+    b.mixes[0].listen.clear();
+    let keep = std::mem::replace(&mut app.setup, b);
+    app.dialog = Some(Dialog::Record { sel: 0, yes: true });
+    for (w, h) in [(116, 29), (80, 24)] {
+        println!("{}", draw(&app, w, h).text());
+    }
+    app.setup = keep;
+    app.dialog = None;
+    // Recording.
+    app.key(crossterm::event::KeyEvent::from(
+        crossterm::event::KeyCode::Char('r'),
+    ));
+    app.key(crossterm::event::KeyEvent::from(
+        crossterm::event::KeyCode::Enter,
+    ));
+    app.on_recording(Ok(()));
+    app.on_rec_news(crate::record::News::Progress {
+        secs: 724.0,
+        bytes: 1_000_000_000,
+    });
+    app.on_rec_news(crate::record::News::TooLoud {
+        pair: 1,
+        secs: 723.0,
+    });
+    for (w, h) in [(116, 29), (80, 24)] {
+        println!("{}", draw(&app, w, h).text());
+        app.dialog = Some(Dialog::StopRec { yes: false });
+        println!("{}", draw(&app, w, h).text());
+        app.dialog = Some(Dialog::Close { yes: true });
+        println!("{}", draw(&app, w, h).text());
+        app.dialog = None;
     }
 }

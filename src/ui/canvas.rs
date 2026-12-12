@@ -120,6 +120,53 @@ pub struct Canvas {
     cells: Vec<Cell>,
     edges: Vec<Vec<Edge>>,
     next_net: u32,
+    /// Where the cursor is: the cells with the selected highlight, as
+    /// (x, y, w, h), or a box (a channel pair) as (x0, y0, x1, y1).
+    spot: Option<Spot>,
+}
+
+/// What the cursor is on, for the yellow highlight.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Spot {
+    /// Text on rows `y..y+h`, columns `x..x+w`.
+    Rows { x: i32, y: i32, w: i32, h: i32 },
+    /// A box whose own lines turn yellow.
+    Box { x0: i32, y0: i32, x1: i32, y1: i32 },
+}
+
+/// How a cell's line joins its neighbours: up 1, right 2, down 4, left 8.
+fn bits(ch: char) -> u8 {
+    match ch {
+        '│' => 0b0101,
+        '─' => 0b1010,
+        '┌' => 0b0110,
+        '┐' => 0b1100,
+        '└' => 0b0011,
+        '┘' => 0b1001,
+        '├' => 0b0111,
+        '┤' => 0b1101,
+        '┬' => 0b1110,
+        '┴' => 0b1011,
+        '┼' => 0b1111,
+        _ => 0,
+    }
+}
+
+fn glyph(b: u8) -> char {
+    match b {
+        0b0101 | 0b0001 | 0b0100 => '│',
+        0b1010 | 0b0010 | 0b1000 => '─',
+        0b0110 => '┌',
+        0b1100 => '┐',
+        0b0011 => '└',
+        0b1001 => '┘',
+        0b0111 => '├',
+        0b1101 => '┤',
+        0b1110 => '┬',
+        0b1011 => '┴',
+        0b1111 => '┼',
+        _ => ' ',
+    }
 }
 
 impl Canvas {
@@ -139,6 +186,152 @@ impl Canvas {
             ],
             edges: vec![vec![]; n],
             next_net: 0,
+            spot: None,
+        }
+    }
+
+    /// The selected highlight on one line, and remember it as where the
+    /// cursor is. A line right under the last one, as wide, makes it taller.
+    pub fn sel(&mut self, x: i32, y: i32, w: i32) {
+        self.bg(x, y, w, Bg::Sel);
+        self.spot = match self.spot {
+            Some(Spot::Rows {
+                x: sx,
+                y: sy,
+                w: sw,
+                h,
+            }) if sx == x && sw == w && sy + h == y => Some(Spot::Rows {
+                x,
+                y: sy,
+                w,
+                h: h + 1,
+            }),
+            _ => Some(Spot::Rows { x, y, w, h: 1 }),
+        };
+    }
+
+    /// Say exactly where the cursor is (when it isn't one highlighted line).
+    pub fn set_spot(&mut self, spot: Spot) {
+        self.spot = Some(spot);
+    }
+
+    pub fn spot(&self) -> Option<Spot> {
+        self.spot
+    }
+
+    pub fn ch(&self, x: i32, y: i32) -> char {
+        self.idx(x, y).map(|j| self.cells[j].c).unwrap_or(' ')
+    }
+
+    /// A cell that a highlight may draw on: empty, or one of the grey lines
+    /// of the frame or a dialog (never text and never a coloured wire).
+    fn free(&self, x: i32, y: i32) -> bool {
+        match self.idx(x, y) {
+            None => false,
+            Some(j) => {
+                let c = self.cells[j];
+                c.c == ' ' || (bits(c.c) != 0 && c.k == K::Dim)
+            }
+        }
+    }
+
+    /// Adds line directions to a cell, in yellow.
+    fn join(&mut self, x: i32, y: i32, b: u8) {
+        if let Some(j) = self.idx(x, y) {
+            let g = glyph(bits(self.cells[j].c) | b);
+            self.cells[j].c = g;
+            self.cells[j].k = K::Key;
+            self.cells[j].dim = false;
+        }
+    }
+
+    /// A yellow line round x0..=x1, y0..=y1, joined to the lines already
+    /// there. Draws nothing and returns false when a cell on the way holds
+    /// text or a wire.
+    pub fn ring(&mut self, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
+        let edge = (x0..=x1)
+            .flat_map(|x| [(x, y0), (x, y1)])
+            .chain((y0 + 1..y1).flat_map(|y| [(x0, y), (x1, y)]));
+        if edge.clone().any(|(x, y)| !self.free(x, y)) {
+            return false;
+        }
+        for x in x0 + 1..x1 {
+            self.join(x, y0, 0b1010);
+            self.join(x, y1, 0b1010);
+        }
+        for y in y0 + 1..y1 {
+            self.join(x0, y, 0b0101);
+            self.join(x1, y, 0b0101);
+        }
+        self.join(x0, y0, 0b0110);
+        self.join(x1, y0, 0b1100);
+        self.join(x0, y1, 0b0011);
+        self.join(x1, y1, 0b1001);
+        true
+    }
+
+    /// Yellow marks at both ends of a line: ▐ and ▌ in an empty cell, the
+    /// line itself turned thick and yellow where a frame line is.
+    pub fn marks(&mut self, x0: i32, x1: i32, y: i32) {
+        for (x, half) in [(x0, '▐'), (x1, '▌')] {
+            if !self.free(x, y) {
+                continue;
+            }
+            let Some(j) = self.idx(x, y) else { continue };
+            let c = &mut self.cells[j];
+            c.c = match c.c {
+                ' ' => half,
+                '│' | '├' | '┤' | '┼' => '┃',
+                '─' | '┬' | '┴' => '━',
+                other => other,
+            };
+            c.k = K::Key;
+            c.dim = false;
+        }
+    }
+
+    /// Turns a box's own lines yellow.
+    pub fn tint_box(&mut self, x0: i32, y0: i32, x1: i32, y1: i32) {
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                if (y == y0 || y == y1 || x == x0 || x == x1)
+                    && let Some(j) = self.idx(x, y)
+                    && bits(self.cells[j].c) != 0
+                {
+                    self.cells[j].k = K::Key;
+                    self.cells[j].dim = false;
+                }
+            }
+        }
+    }
+
+    /// The yellow highlight round where the cursor is, the way the setting
+    /// says. Call it last, after the wires are resolved.
+    pub fn highlight(&mut self, how: crate::setup::Highlight) {
+        use crate::setup::Highlight as H;
+        let Some(spot) = self.spot else { return };
+        if how == H::None {
+            return;
+        }
+        match spot {
+            Spot::Box { x0, y0, x1, y1 } => self.tint_box(x0, y0, x1, y1),
+            Spot::Rows { x, y, w, h } => {
+                // The right edge goes just past the highlight, or on its
+                // last cell when something (a wire) sits right after it.
+                let x0 = x - 1;
+                let clear = |c: &Canvas, x1: i32| (y..y + h).all(|yy| c.free(x1, yy));
+                let x1 = if clear(self, x + w) || !clear(self, x + w - 1) {
+                    x + w
+                } else {
+                    x + w - 1
+                };
+                let ringed = how != H::Marks && self.ring(x0, y - 1, x1, y + h);
+                if !ringed && how != H::Outline {
+                    for yy in y..y + h {
+                        self.marks(x0, x1, yy);
+                    }
+                }
+            }
         }
     }
 
@@ -229,8 +422,10 @@ impl Canvas {
         }
     }
 
-    /// A dialog: a cleared, shaded box.
+    /// A dialog: a cleared, shaded box. What's highlighted in it is where
+    /// the cursor is from now on.
     pub fn dialog(&mut self, x: i32, y: i32, w: i32, h: i32, title: &str) {
+        self.spot = None;
         self.clear(x, y, w, h);
         for j in 0..h {
             self.bg(x, y + j, w, Bg::Dlg);
@@ -379,6 +574,31 @@ mod tests {
         assert_eq!(lines[0], "────┬──────");
         assert_eq!(lines[1], "    │");
         assert_eq!(lines[2], "    └──────");
+    }
+
+    #[test]
+    fn ring_joins_lines_and_skips_text() {
+        let mut c = Canvas::new(10, 5);
+        c.put(0, 0, "──────────", K::Dim);
+        c.sel(3, 2, 3);
+        c.highlight(crate::setup::Highlight::Both);
+        let t = c.text();
+        let l: Vec<&str> = t.lines().collect();
+        assert_eq!(l[0], "──────────");
+        assert_eq!(l[1], "  ┌───┐");
+        assert_eq!(l[2], "  │   │");
+        assert_eq!(l[3], "  └───┘");
+        // Text right above: no room, so marks instead.
+        let mut c = Canvas::new(10, 3);
+        c.put(0, 0, "text text", K::Plain);
+        c.sel(3, 1, 3);
+        c.highlight(crate::setup::Highlight::Both);
+        assert_eq!(c.text().lines().nth(1).unwrap(), "  ▐   ▌");
+        let mut c = Canvas::new(10, 3);
+        c.put(0, 0, "text text", K::Plain);
+        c.sel(3, 1, 3);
+        c.highlight(crate::setup::Highlight::Outline);
+        assert_eq!(c.text().lines().nth(1).unwrap(), "");
     }
 
     #[test]

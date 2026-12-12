@@ -10,6 +10,7 @@
 
 use crate::changes;
 use crate::graph::{Dir, Graph, Link, Node, Port};
+use crate::record;
 use crate::setup::{NODE_PREFIX, Setup};
 use pipewire as pw;
 use pw::{properties::properties, spa, types::ObjectType};
@@ -32,6 +33,11 @@ pub enum Cmd {
     /// Move a default output or mic that points at a Tsunagi mix back to a
     /// real device. Answered with [`Event::DefaultsFixed`].
     FixDefaults,
+    /// Start recording a mix. Answered with [`Event::Recording`], then
+    /// [`Event::Rec`] news.
+    Record { mix_id: String, plan: record::Plan },
+    /// Stop recording; the files are finished and [`record::News::Done`] comes.
+    StopRecord,
     /// Remove everything we made and stop.
     Quit,
 }
@@ -48,6 +54,10 @@ pub enum Event {
     Problem(String),
     /// Answer to [`Cmd::FixDefaults`]: what was moved, in plain words.
     DefaultsFixed(Vec<String>),
+    /// Answer to [`Cmd::Record`]: started, or why not.
+    Recording(Result<(), String>),
+    /// News from the recording.
+    Rec(record::News),
     /// The thread has stopped (after Quit, or because PipeWire went away).
     Stopped,
 }
@@ -304,8 +314,29 @@ struct MeterObj {
     peak: Arc<AtomicU32>,
 }
 
+/// A recording in progress: the capture stream and the writer thread.
+struct RecObj {
+    mix_id: String,
+    stream: Option<(pw::stream::StreamRc, pw::stream::StreamListener<()>)>,
+    shared: Arc<record::Shared>,
+    writer: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RecObj {
+    /// Stops taking sound, lets the writer finish the files, and waits
+    /// for it when `wait` (on quit, so nothing is cut short).
+    fn stop(&mut self, wait: bool) {
+        self.stream = None;
+        self.shared.stop.store(true, Ordering::Release);
+        if wait && let Some(t) = self.writer.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 struct St {
     opts: Options,
+    rec: Option<RecObj>,
     our_pid: u32,
     setup: Setup,
     graph: Graph,
@@ -321,6 +352,8 @@ struct St {
     dirty: bool,
     changed: bool,
     want_defaults_fixed: Option<Vec<String>>,
+    /// Writers still finishing their files after a stop.
+    finishing: Vec<std::thread::JoinHandle<()>>,
 }
 
 fn run(
@@ -341,6 +374,7 @@ fn run(
 
     let st = Rc::new(RefCell::new(St {
         opts,
+        rec: None,
         our_pid: std::process::id(),
         setup: Setup::default(),
         graph: Graph::default(),
@@ -355,6 +389,7 @@ fn run(
         dirty: true,
         changed: true,
         want_defaults_fixed: None,
+        finishing: vec![],
     }));
 
     // Registry: keep our copy of the graph up to date.
@@ -569,6 +604,7 @@ fn run(
         let ml = mainloop.downgrade();
         let core_c = core.clone();
         let pending = pending_sync.clone();
+        let ev_c = ev.clone();
         rx.attach(mainloop.loop_(), move |cmd| match cmd {
             Cmd::Apply(setup) => {
                 let mut s = st_c.borrow_mut();
@@ -582,6 +618,22 @@ fn run(
                 if let Ok(seq) = core_c.sync(1) {
                     pending.set(Some(seq));
                 }
+            }
+            Cmd::Record { mix_id, plan } => {
+                let mut s = st_c.borrow_mut();
+                let res = start_recording(&mut s, &core_c, &ev_c, mix_id, plan);
+                let _ = ev_c.send(Event::Recording(res));
+                s.dirty = true;
+            }
+            Cmd::StopRecord => {
+                let mut s = st_c.borrow_mut();
+                if let Some(mut r) = s.rec.take() {
+                    r.stop(false);
+                    // The writer finishes on its own; keep the handle so a
+                    // quit right after still waits for it.
+                    s.finishing.extend(r.writer.take());
+                }
+                s.dirty = true;
             }
             Cmd::Quit => {
                 cleanup(&mut st_c.borrow_mut());
@@ -668,6 +720,12 @@ fn have(s: &St) -> changes::Have {
         mixes: s.mixes.iter().map(|(k, m)| (k.clone(), m.shape)).collect(),
         loops: s.loops.keys().cloned().collect(),
         meters: s.meters.keys().cloned().collect(),
+        recording: s
+            .rec
+            .iter()
+            .filter(|r| r.stream.is_some())
+            .map(|r| r.mix_id.clone())
+            .collect(),
         links: s.links.keys().copied().collect(),
         failed: s
             .failed
@@ -919,8 +977,129 @@ fn make_meter(core: &pw::core::CoreRc, name: &str) -> anyhow::Result<MeterObj> {
     })
 }
 
-/// Removes everything we made: links, meters, loopbacks, mixes.
+/// The format the recorder asks for: 32-bit float, one channel per mix
+/// channel, named AUX0, AUX1 and so on so nothing gets mixed or moved.
+fn record_format(channels: u32) -> Vec<u8> {
+    let mut info = spa::param::audio::AudioInfoRaw::new();
+    info.set_format(spa::param::audio::AudioFormat::F32LE);
+    info.set_channels(channels);
+    let mut pos = [0u32; spa::param::audio::MAX_CHANNELS];
+    for (i, p) in pos.iter_mut().take(channels as usize).enumerate() {
+        *p = spa::sys::SPA_AUDIO_CHANNEL_AUX0 + i as u32;
+    }
+    info.set_position(pos);
+    let obj = spa::pod::Object {
+        type_: spa::utils::SpaTypes::ObjectParamFormat.as_raw(),
+        id: spa::param::ParamType::EnumFormat.as_raw(),
+        properties: info.into(),
+    };
+    spa::pod::serialize::PodSerializer::serialize(
+        std::io::Cursor::new(Vec::new()),
+        &Value::Object(obj),
+    )
+    .map(|(c, _)| c.into_inner())
+    .unwrap_or_default()
+}
+
+/// Makes the capture stream for a mix and starts the writer. The stream's
+/// real-time callback does nothing but copy samples into the ring.
+fn start_recording(
+    s: &mut St,
+    core: &pw::core::CoreRc,
+    ev: &mpsc::Sender<Event>,
+    mix_id: String,
+    plan: record::Plan,
+) -> Result<(), String> {
+    if s.rec.is_some() {
+        return Err("already recording".into());
+    }
+    let Some(mix) = s.setup.mixes.iter().find(|m| m.id == mix_id && m.on) else {
+        return Err("that mix isn't on".into());
+    };
+    let name = crate::graph::rec_name(mix);
+    let channels = plan.channels as u32;
+    let shared = record::Shared::new(plan.channels);
+    let ev_w = ev.clone();
+    let writer = record::start(plan, shared.clone(), move |n| {
+        let _ = ev_w.send(Event::Rec(n));
+    })?;
+    let mut rec = RecObj {
+        mix_id,
+        stream: None,
+        shared: shared.clone(),
+        writer: Some(writer),
+    };
+    let made = (|| -> anyhow::Result<_> {
+        let props = properties! {
+            *pw::keys::MEDIA_TYPE => "Audio",
+            *pw::keys::MEDIA_CATEGORY => "Capture",
+            "node.name" => name.clone(),
+            "media.name" => name.clone(),
+            "node.autoconnect" => "false",
+            "node.dont-reconnect" => "true",
+            "tsunagi.made-by" => "tsunagi",
+            "state.restore-props" => "false",
+        };
+        let stream = pw::stream::StreamRc::new(core.clone(), &name, props)?;
+        let ring = shared.clone();
+        let rate = shared.clone();
+        let listener = stream
+            .add_local_listener_with_user_data(())
+            .param_changed(move |_, _, id, param| {
+                let Some(param) = param else { return };
+                if id != spa::param::ParamType::Format.as_raw() {
+                    return;
+                }
+                let mut info = spa::param::audio::AudioInfoRaw::new();
+                if info.parse(param).is_ok() && info.rate() > 0 {
+                    rate.rate.store(info.rate(), Ordering::Release);
+                }
+            })
+            .process(move |st, _| {
+                if let Some(mut b) = st.dequeue_buffer() {
+                    let d = &mut b.datas_mut()[0];
+                    let off = d.chunk().offset() as usize;
+                    let n = d.chunk().size() as usize;
+                    if let Some(bytes) = d.data() {
+                        let end = (off + n).min(bytes.len());
+                        ring.ring.push_bytes(&bytes[off.min(end)..end]);
+                    }
+                }
+            })
+            .register()?;
+        let bytes = record_format(channels);
+        let pod = Pod::from_bytes(&bytes).ok_or_else(|| anyhow::anyhow!("bad format"))?;
+        let mut params = [pod];
+        stream.connect(
+            spa::utils::Direction::Input,
+            None,
+            pw::stream::StreamFlags::MAP_BUFFERS | pw::stream::StreamFlags::RT_PROCESS,
+            &mut params,
+        )?;
+        Ok((stream, listener))
+    })();
+    match made {
+        Ok(st) => {
+            rec.stream = Some(st);
+            s.rec = Some(rec);
+            Ok(())
+        }
+        Err(e) => {
+            rec.stop(true);
+            Err(format!("couldn't start recording: {e}"))
+        }
+    }
+}
+
+/// Removes everything we made: links, meters, loopbacks, mixes. A
+/// recording is stopped and its files finished first.
 fn cleanup(s: &mut St) {
+    if let Some(mut r) = s.rec.take() {
+        r.stop(true);
+    }
+    for t in s.finishing.drain(..) {
+        let _ = t.join();
+    }
     s.links.clear();
     s.meters.clear();
     for (_, l) in s.loops.drain() {

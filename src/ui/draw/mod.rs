@@ -1,7 +1,7 @@
 //! Paints the whole screen onto a Canvas. No PipeWire here: everything
 //! comes from the App, so the screen can be drawn in tests.
 
-use super::canvas::{Bg, Canvas, K};
+use super::canvas::{Canvas, K, Spot};
 use super::{App, Dialog, Focus, RouteLine, Row, feeds_pair, route_lines};
 use crate::graph::{self, Dir, Graph, Node, Side};
 use crate::setup::{Listen, MatchBy, Mix, MixKind, Sides, Source};
@@ -131,6 +131,11 @@ fn put_route(c: &mut Canvas, x: i32, y: i32, text: &str, max: i32, dim: bool) {
         }
         cx += c.put_fit(cx, y, tok, max - (cx - x), k);
     }
+}
+
+/// "1 file", "4 files".
+pub fn plural_files(n: usize) -> String {
+    plural(n, "file", "files")
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -277,6 +282,7 @@ pub fn draw(app: &App, w: u16, h: u16) -> Canvas {
         dialog(&mut c, app, &l, d);
     }
     c.resolve();
+    c.highlight(app.setup.settings.highlight);
     c
 }
 
@@ -289,6 +295,12 @@ fn frame(c: &mut Canvas, app: &App, l: &Lay) {
     // Header: name, mix, and whether the setup is saved.
     let mut x = 2;
     x += c.put(x, 0, &format!(" {TITLE} "), K::Title);
+    // " ● REC 12:04 " sits left of "● setup saved" while recording.
+    let rec = app
+        .rec
+        .as_ref()
+        .map(|r| format!(" ● REC {} ", crate::record::clock(r.secs)));
+    let rec_w = rec.as_ref().map_or(0, |t| t.chars().count() as i32);
     if let Some(m) = app.current() {
         x += c.put(x, 0, "─", K::Dim);
         let kind = if m.kind == MixKind::Mic {
@@ -298,7 +310,7 @@ fn frame(c: &mut Canvas, app: &App, l: &Lay) {
         };
         let off = if m.on { "" } else { "(off) " };
         // Leave room for the kind, (off) and "● setup saved" on the right.
-        let room = w - x - 18 - (kind.chars().count() + off.chars().count()) as i32;
+        let room = w - x - 18 - rec_w - (kind.chars().count() + off.chars().count()) as i32;
         let mut n = c.put_fit(x, 0, &format!(" {} ", m.name), room, K::Plain);
         n += c.put(x + n, 0, kind, K::Dim);
         c.put(x + n, 0, off, K::Dim);
@@ -307,7 +319,11 @@ fn frame(c: &mut Canvas, app: &App, l: &Lay) {
         Ok(()) => (" ● setup saved ", K::On),
         Err(_) => (" ● not saved ", K::Bad),
     };
-    c.put(w - 2 - txt.chars().count() as i32, 0, txt, k);
+    let sx = w - 2 - txt.chars().count() as i32;
+    c.put(sx, 0, txt, k);
+    if let Some(t) = rec {
+        c.put(sx - rec_w, 0, &t, K::Bad);
+    }
     // Separators.
     let split = if l.wide { 22 } else { -1 };
     let sep = |c: &mut Canvas, y: i32, joint: &str| {

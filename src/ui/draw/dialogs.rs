@@ -11,6 +11,19 @@ pub(super) fn center(l: &Lay, w: i32, h: i32) -> (i32, i32) {
 }
 
 pub(super) fn buttons(c: &mut Canvas, x: i32, w: i32, y: i32, a: &str, b: &str, first: bool) {
+    button_pair(c, x, w, y, a, b, Some(first));
+}
+
+/// Two buttons; `pick` says which is lit (None: the cursor is elsewhere).
+pub(super) fn button_pair(
+    c: &mut Canvas,
+    x: i32,
+    w: i32,
+    y: i32,
+    a: &str,
+    b: &str,
+    pick: Option<bool>,
+) {
     let a = format!("[ {a} ]");
     let b = format!("[ {b} ]");
     let total = (a.chars().count() + b.chars().count() + 5) as i32;
@@ -18,10 +31,10 @@ pub(super) fn buttons(c: &mut Canvas, x: i32, w: i32, y: i32, a: &str, b: &str, 
     c.put(bx, y, &a, K::Title);
     let b_x = bx + a.chars().count() as i32 + 5;
     c.put(b_x, y, &b, K::Title);
-    if first {
-        c.bg(bx, y, a.chars().count() as i32, Bg::Sel);
-    } else {
-        c.bg(b_x, y, b.chars().count() as i32, Bg::Sel);
+    match pick {
+        Some(true) => c.sel(bx, y, a.chars().count() as i32),
+        Some(false) => c.sel(b_x, y, b.chars().count() as i32),
+        None => {}
     }
 }
 
@@ -48,13 +61,12 @@ pub(super) fn text_box(
 pub(super) fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
     let mix_name = app.current().map(|m| m.name.clone()).unwrap_or_default();
     match d {
-        Dialog::Help => {
+        Dialog::Help { sel, edit } => {
             let left = [
-                ("↑↓ ←→", "move"),
                 ("tab", "next column"),
                 ("1-9", "channel: 3 is the pair 3 4"),
                 ("⏎", "open a row, or list a pair"),
-                ("→ ⏎", "on a name: pick its channels"),
+                ("→ ⏎", "on a name: pick channels"),
                 ("x", "take it off"),
                 ("a", "add a source or output"),
                 ("c", "add a channel pair"),
@@ -62,6 +74,7 @@ pub(super) fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
                 ("d", "delete a mix"),
                 ("e", "rename a mix"),
                 ("t", "separate tracks on or off"),
+                ("r", "record, or stop recording"),
             ];
             let right = [
                 ("- +", "volume"),
@@ -72,34 +85,144 @@ pub(super) fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
                 ("←→", "move a slider"),
                 ("b", "balance to the middle"),
                 ("i", "details on or off"),
-                ("?", "this list"),
+                ("s", "output or mic, in i"),
                 ("q", "close Tsunagi"),
                 ("R", "reset everything"),
-                ("s", "output or mic, in i"),
+                ("", ""),
             ];
             let w = 76;
-            // Two lines per key when there's room, one when there isn't.
-            let gap = if l.h >= left.len() as i32 * 2 + 5 {
-                2
-            } else {
-                1
-            };
-            let h = left.len() as i32 * gap + 4 - gap + 1;
+            // Settings first, then the keys: two lines per key when there's
+            // room, one when there isn't.
+            let sets = 5;
+            let rows = left.len() as i32;
+            let gap = if l.h >= rows * 2 + 6 + sets { 2 } else { 1 };
+            let h = rows * gap - gap + 1 + sets + 5;
             let (x, y) = center(l, w, h);
             let w = w.min(l.w - 2);
-            c.dialog(x, y, w, h, "Keys");
+            c.dialog(x, y, w, h, "Keys & settings");
+            let set = &app.setup.settings;
+            c.put(x + 3, y + 2, "SETTINGS", K::Head);
+            let fmt = format!("WAV, {}", set.record_format.name());
+            let others: Vec<&str> = crate::setup::RecordFormat::ALL
+                .iter()
+                .filter(|f| **f != set.record_format)
+                .map(|f| f.name())
+                .collect();
+            let fmt_note = format!("or {}, or {}", others[0], others[1]);
+            let folder = match edit {
+                Some(t) => format!("{t}▏"),
+                None => set.folder_text().to_string(),
+            };
+            let folder_note = if edit.is_some() {
+                "⏎ keeps it, esc doesn't"
+            } else {
+                "⏎ changes it"
+            };
+            let lines: [(&str, &str, bool, &str); 3] = [
+                (
+                    "Highlight",
+                    set.highlight.name(),
+                    true,
+                    set.highlight.note(),
+                ),
+                ("Record folder", &folder, false, folder_note),
+                ("Record format", &fmt, true, &fmt_note),
+            ];
+            for (j, (label, val, arrows, note)) in lines.iter().enumerate() {
+                let yy = y + 3 + j as i32;
+                if *sel == j {
+                    c.sel(x + 2, yy, w - 4);
+                }
+                c.put(x + 3, yy, label, K::Plain);
+                let vw = if j == 1 { w - 23 - 24 } else { 18 };
+                if *arrows {
+                    c.put(x + 18, yy, "◂", K::Key);
+                    let n = c.put_fit(x + 20, yy, val, vw, K::Title);
+                    c.put(x + 21 + n, yy, "▸", K::Key);
+                } else {
+                    // A long folder shows its end, where the name is.
+                    let n = val.chars().count() as i32;
+                    let shown: String = if n > vw {
+                        let skip = (n - vw + 1) as usize;
+                        format!("…{}", val.chars().skip(skip).collect::<String>())
+                    } else {
+                        val.to_string()
+                    };
+                    c.put(x + 20, yy, &shown, K::Title);
+                }
+                let nx = (x + 20 + vw + 2).max(x + 44);
+                c.put_fit(nx, yy, note, x + w - 2 - nx, K::Dim);
+            }
+            let ky = y + 2 + sets;
+            c.put(x + 3, ky, "KEYS", K::Head);
             for (j, ((ka, da), (kb, db))) in left.iter().zip(right.iter()).enumerate() {
-                let yy = y + 2 + j as i32 * gap;
-                if yy >= y + h - 1 {
+                let yy = ky + 1 + j as i32 * gap;
+                if yy >= y + h - 2 {
                     break;
                 }
                 c.put(x + 3, yy, ka, K::Key);
-                c.put_fit(x + 13, yy, da, 28, K::Plain);
+                c.put_fit(x + 13, yy, da, 27, K::Plain);
                 if w > 50 {
                     c.put(x + 42, yy, kb, K::Key);
                     c.put_fit(x + 53, yy, db, w - 55, K::Plain);
                 }
             }
+            c.put_fit(
+                x + 3,
+                y + h - 2,
+                "↑↓ move   ←→ changes a setting   esc closes",
+                w - 5,
+                K::Dim,
+            );
+        }
+        Dialog::Record { sel, yes } => {
+            if let Some(m) = app.current() {
+                record_box(c, app, l, m, *sel, *yes);
+            }
+        }
+        Dialog::StopRec { yes } => {
+            let w = 66;
+            let mut lines = app.stop_lines(w as usize - 8);
+            lines.push(String::new());
+            lines.push("←→ picks a button, ⏎ presses it. y stops, esc keeps going.".into());
+            let last = lines.len() - 1;
+            let lines: Vec<(&str, K)> = lines
+                .iter()
+                .enumerate()
+                .map(|(j, t)| {
+                    let k = if j == 0 { K::Plain } else { K::Dim };
+                    let k = if j == last { K::Dim } else { k };
+                    (t.as_str(), k)
+                })
+                .collect();
+            text_box(
+                c,
+                l,
+                "Stop recording?",
+                w,
+                &lines,
+                Some(("Stop", "Keep going", *yes)),
+            );
+        }
+        Dialog::Close { yes } if app.rec.is_some() => {
+            let lines = [
+                ("Closing stops the recording and keeps the files,", K::Plain),
+                ("and removes your mixes and wires.", K::Plain),
+                ("They'll be back next time you open this.", K::Plain),
+                ("", K::Plain),
+                (
+                    "←→ picks a button, ⏎ presses it. y closes, esc stays.",
+                    K::Dim,
+                ),
+            ];
+            text_box(
+                c,
+                l,
+                "Close Tsunagi?",
+                60,
+                &lines,
+                Some(("Close", "Stay", *yes)),
+            );
         }
         Dialog::Close { yes } => {
             let n = app.setup.mixes.iter().filter(|m| m.on).count();
@@ -260,7 +383,7 @@ pub(super) fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
             row,
         } => {
             let w = 64;
-            let h = 23;
+            let h = 22;
             let (x, y) = center(l, w, h);
             let w = w.min(l.w - 2);
             c.dialog(x, y, w, h, "New mix");
@@ -272,7 +395,7 @@ pub(super) fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
             c.put(x + 3, y + 2, "Name", K::Plain);
             c.put_fit(x + 16, y + 2, &field, w - 18, K::Plain);
             if *row == 0 {
-                c.bg(x + 2, y + 2, w - 4, Bg::Sel);
+                c.sel(x + 2, y + 2, w - 4);
             }
             let yours = match (app.your_device(*mic), *mic) {
                 (Some(n), true) => format!("your mic, {}, goes into it", n.label()),
@@ -321,25 +444,18 @@ pub(super) fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
             c.put_fit(
                 x + 3,
                 y + 16,
-                "You can change everything after. It goes away when",
+                "You can change all of this after.",
                 w - 5,
                 K::Dim,
             );
             c.put_fit(
                 x + 3,
                 y + 17,
-                "you close Tsunagi and comes back next time.",
-                w - 5,
-                K::Dim,
-            );
-            c.put_fit(
-                x + 3,
-                y + 18,
                 "↑↓ move   space picks   ⏎ creates   esc cancels",
                 w - 5,
                 K::Dim,
             );
-            buttons(c, x, w, y + 20, "Create", "Cancel", true);
+            buttons(c, x, w, y + 19, "Create", "Cancel", true);
         }
         Dialog::SwitchKind { yes } => {
             let Some(m) = app.current() else { return };
@@ -381,6 +497,7 @@ pub(super) fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
                     K::Plain,
                 ),
                 ("in that app.", K::Plain),
+                ("", K::Plain),
                 (using.as_str(), K::Plain),
                 ("", K::Plain),
                 ("Its sources, pairs and Listen on stay as they are.", K::Dim),
@@ -398,7 +515,7 @@ pub(super) fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
                     m.name,
                     if to_mic { "a mic" } else { "an output" }
                 ),
-                62,
+                64,
                 &lines,
                 Some((action, "Cancel", *yes)),
             );
@@ -558,7 +675,7 @@ fn radio(c: &mut Canvas, x: i32, y: i32, w: i32, (on, cursor): (bool, bool), t: 
     c.put(x + 7, y, t, if on { K::Title } else { K::Plain });
     c.put_fit(x + 7, y + 1, d, w - 9, K::Dim);
     if cursor {
-        c.bg(x + 2, y, w - 4, Bg::Sel);
+        c.sel(x + 2, y, w - 4);
     }
 }
 
@@ -637,7 +754,7 @@ pub(super) fn pick_box(
             c.put_fit(x + 5, yy, a, aw, if *on { K::Title } else { K::Plain });
             c.put_fit(nx, yy, b, x + w - 2 - nx, K::Dim);
             if *on {
-                c.bg(x + 2, yy, w - 4, Bg::Sel);
+                c.sel(x + 2, yy, w - 4);
             }
         } else {
             c.put_fit(x + 3, yy, a, w - 5, *k);
@@ -652,4 +769,125 @@ pub(super) fn pick_box(
             K::Dim,
         );
     }
+}
+
+/// The box before recording: one file per pair, the ticks, where it goes,
+/// how much room is left, and warnings that never stop you.
+fn record_box(c: &mut Canvas, app: &App, l: &Lay, m: &Mix, sel: usize, yes: bool) {
+    let v = crate::ui::rec::view(app, m);
+    let w = 76;
+    // Fit the window: warnings go first, then (only on a tiny window) rows.
+    let fixed = 15;
+    let room = l.h - 2 - fixed;
+    let rows = (v.rows.len() as i32).min(room.max(1));
+    let spare = room - rows;
+    let nwarn = if v.warnings.is_empty() || spare < 2 {
+        0
+    } else {
+        (v.warnings.len() as i32).min(spare - 1)
+    };
+    let h = fixed + rows + if nwarn > 0 { nwarn + 1 } else { 0 };
+    let (x, y) = center(l, w, h);
+    let w = w.min(l.w - 2);
+    c.dialog(x, y, w, h, &format!("Record {}", m.name));
+    let mut yy = y + 2;
+    c.put(x + 3, yy, "FILES, ONE PER PAIR", K::Head);
+    c.put_fit(
+        x + 31,
+        yy,
+        &format!("each starts with {}", v.stamp),
+        w - 33,
+        K::Dim,
+    );
+    yy += 1;
+    for r in v.rows.iter().take(rows as usize) {
+        let (a, b) = (r.pair * 2 - 1, r.pair * 2);
+        let n = c.put(x + 3, yy, &a.to_string(), K::Ch(a));
+        c.put(x + 4 + n, yy, &b.to_string(), K::Ch(b));
+        c.put_fit(x + 8, yy, &r.what, 22, K::Title);
+        c.put_fit(x + 31, yy, &r.file, w - 31 - 10, K::Dim);
+        let (note, k) = if r.silent {
+            ("silent", K::Bad)
+        } else if r.mono && app.rec_mono {
+            ("mono", K::Dim)
+        } else {
+            ("", K::Dim)
+        };
+        c.put(x + w - 9, yy, note, k);
+        yy += 1;
+    }
+    yy += 1;
+    let tick = |c: &mut Canvas, yy: i32, on: bool, t: &str, here: bool| {
+        c.put(
+            x + 3,
+            yy,
+            if on { "[✓]" } else { "[ ]" },
+            if on { K::Key } else { K::Dim },
+        );
+        c.put_fit(x + 7, yy, t, w - 10, K::Plain);
+        if here {
+            c.sel(x + 2, yy, w - 4);
+        }
+    };
+    tick(c, yy, app.rec_mono, "Mono files for mono pairs", sel == 0);
+    tick(
+        c,
+        yy + 1,
+        app.rec_mixed,
+        &format!("Also one mixed file: {}", v.mixed_file),
+        sel == 1,
+    );
+    yy += 3;
+    // Where it goes, and where to change that when there's room.
+    let saves = format!("Saves to {} as WAV, {}", v.folder_text, v.format);
+    let hint = "change it in ? settings";
+    let inner = w - 5;
+    let (sn, hn) = (saves.chars().count() as i32, hint.chars().count() as i32);
+    c.put_fit(x + 3, yy, &saves, inner, K::Plain);
+    if sn + 2 + hn <= inner {
+        c.put(x + 3 + inner - hn, yy, hint, K::Dim);
+    }
+    match &v.space {
+        Some((t, true)) => {
+            c.put_fit(x + 3, yy + 1, &format!("⚠ {t}"), w - 5, K::Bad);
+        }
+        Some((t, false)) => {
+            c.put_fit(x + 3, yy + 1, t, w - 5, K::Plain);
+        }
+        None => {
+            c.put_fit(
+                x + 3,
+                yy + 1,
+                "Couldn't tell how much room is left",
+                w - 5,
+                K::Dim,
+            );
+        }
+    }
+    yy += 3;
+    let cut = v.warnings.len() as i32 > nwarn;
+    for (j, t) in v.warnings.iter().take(nwarn as usize).enumerate() {
+        let t = if cut && j as i32 == nwarn - 1 {
+            format!(
+                "⚠ {} more warnings: make the window taller to see them",
+                v.warnings.len() - j
+            )
+        } else {
+            format!("⚠ {t}")
+        };
+        c.put_fit(x + 3, yy, &t, w - 5, K::Bad);
+        yy += 1;
+    }
+    if nwarn > 0 {
+        yy += 1;
+    }
+    c.put_fit(
+        x + 3,
+        yy,
+        "↑↓ move   space ticks   ⏎ starts   esc closes",
+        w - 5,
+        K::Dim,
+    );
+    let pick = (sel == 2).then_some(yes);
+    button_pair(c, x, w, yy + 2, "Start recording", "Cancel", pick);
 }
