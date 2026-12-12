@@ -18,7 +18,8 @@ release notes, descriptions) is written in his voice: plain, short, human.
 - No PipeWire or WirePlumber config files or drop-ins.
 - Never set the default device or an app's output target. The one exception: reset moves a
   default that points at a `tsunagi.*` node back to a real device.
-- The only file is `~/.config/tsunagi/setup.toml`, saved as you go, written atomically.
+- The only file is `~/.config/tsunagi/setup.toml`, saved half a second after the last change
+  and on close, written atomically.
 - Simple main screen; the details view (`i`) holds the rest.
 - Channels in pairs (`1 2`, `3 4`).
 - Full reset: `R` in the app (Cancel is the default, only `y` goes ahead) and
@@ -42,9 +43,10 @@ WirePlumber 0.4.17, with made-up devices. Nothing has run on real sound hardware
 
 - **Stage 1 (laptop checks):** not done. It can only run on David's laptop.
 - **Stage 2 (engine):** done. `src/setup.rs` (save file, matching), `src/graph.rs` (what's
-  in PipeWire, link planning), `src/engine.rs` (PipeWire thread, mixes, loopbacks, meters,
-  links, reset).
-- **Stage 3 (screen):** done. `src/ui/mod.rs` (state and keys), `src/ui/draw.rs` (layout,
+  in PipeWire, link planning), `src/changes.rs` (what to make, drop and
+  set, worked out without PipeWire, with tests), `src/engine.rs` (PipeWire thread that
+  carries those changes out, meters, reset).
+- **Stage 3 (screen):** done. `src/ui/mod.rs` (state and keys), `src/ui/draw/` (layout,
   details view, dialogs), `src/ui/canvas.rs` (character grid, wire crossings).
 - **Stage 4 (extras):** mic mixes, per-source volume and mute (loopbacks) and meters are done
   and tested headless. Google Meet and real mics are not tested.
@@ -75,22 +77,36 @@ WirePlumber 0.4.17, with made-up devices. Nothing has run on real sound hardware
   PipeWire: USB Mic at 85% and -40 gave `[0.614, 0.368]`, Headphones at 70% and 100 gave
   `[0.0, 0.343]`.
 
+- **Maintenance batch (Dec 12, David said "Do all 7"):** version in the title
+  (`draw::TITLE`, from `CARGO_PKG_VERSION`). Sources and outputs have an `id` in the save
+  file (`Mix::add_source` / `add_listen` give max+1; `fill_ids` fixes missing or duplicate
+  ones; old files get ids saved when the screen opens), and loopback and meter names use
+  it (`tsunagi.<mix>.src<id>`, `.listen<id>`), so taking one off leaves the rest alone.
+  Volume, mute, on, balance and channels live in `setup::Strip`, flattened into Source and
+  Listen, so the file looks the same. Saving waits 500 ms after the last change
+  (`App::save_at`, `save_if_due`, `save_now` on close; reset drops a waiting save). The
+  main loop draws only after a key, resize, PipeWire news, a save or meters that moved.
+
 ### Tested in the cloud, and how
 
-- `cargo test`: unit tests for the setup file, matching, link planning, and the screen
-  drawing at wide, narrow and tiny sizes (32 tests).
+- `cargo test`: unit tests for the setup file, matching, link planning, the engine's
+  changes (`src/changes.rs`), keys (`src/ui/tests.rs`) and the screen drawing at wide,
+  narrow and tiny sizes (`src/ui/draw/tests.rs`). 62 tests.
 - `scripts/headless-check.sh` (also runs in CI): starts a throwaway PipeWire with
   `scripts/pw-headless.sh`, plays a fake Firefox, runs `tsunagi --headless` with
   `docs/demo/setup.toml`, and checks: both mixes made, Firefox and the USB Mic wired to the
   right channels, the listen output wired to Headphones, mixes and outputs that are off are
-  left out, the meter moves, nothing is left after a normal stop or after `kill -9`, and the
-  default output is untouched.
+  left out, the meter moves, nothing is left after a normal stop or after `kill -9`, taking
+  Firefox off the file leaves the USB Mic's loopback alone, and the default output is
+  untouched.
 - By hand, the real app in tmux against the test PipeWire: number keys and per-side
   routing (saved and wired), volume, mute, on/off, details view, new mix from each ready
   setup, add source dialog, delete, rename, mix on/off, close dialog (0 nodes left), the mic
   mix warning when an app also records, reset (`R` and `--reset`, file deleted, a default
   pointing at a mix moved back), the 80×24 layout, and closing the terminal window (the app
-  exits and cleans up).
+  exits and cleans up). After the Dec 12 batch: version in the title, an id-less file gets
+  ids on open, a volume change reaches the loopback and is saved about half a second later,
+  and `q` `y` right after a change still saves it.
 - Earlier engine checks: exact meter levels, volumes, a mic mix recorded with `pw-record`,
   SIGINT cleanup, the save file reloaded while running, WirePlumber volume memory,
   `--wait-for-route`.
