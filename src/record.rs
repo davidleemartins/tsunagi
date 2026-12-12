@@ -83,8 +83,9 @@ impl Ring {
             self.dropped.fetch_add(n as u64, Ordering::Relaxed);
             return false;
         }
-        for (i, b) in bytes.chunks_exact(4).enumerate() {
-            let v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        let (samples, _) = bytes.as_chunks::<4>();
+        for (i, b) in samples.iter().enumerate() {
+            let v = f32::from_le_bytes(*b);
             // SAFETY: see the impl Sync above.
             unsafe { *self.buf[(head + i) & self.mask].get() = v };
         }
