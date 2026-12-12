@@ -63,6 +63,18 @@ WirePlumber 0.4.17, with made-up devices. Nothing has run on real sound hardware
   `ffmpeg -f pulse` and `parec` pick their own 4 channel layouts and don't get clean
   pairs either way.
 
+- **Screen batch (David's 13 changes, Dec 12):** two-button dialogs (←→/tab, ⏎, y, esc),
+  footer keys per row, `1-9 channel (3 = pair 3 4)`, "not heard" on a pair nobody hears
+  (pairs past `1 2` with separate tracks off), `c` names its key, `⏎` on a pair opens a
+  tick list (`Dialog::Pair`), names get the spare room, "Separate tracks: on/off",
+  mic-to-speakers warning (`App::feedback_warning`, `Node::output_kind`), opened rows
+  show a volume line (`Row::Level`) and a balance line (`Row::Balance`), shift `-` `+`
+  is 1% (`_` and `+`; `-` and `=` stay 5%). Balance is `balance` on sources and listen
+  rows (-100..100, saved only when not 0); the engine sets left and right channel
+  volumes on the loopback's `.out` node (`graph::side_volumes`). Checked on the test
+  PipeWire: USB Mic at 85% and -40 gave `[0.614, 0.368]`, Headphones at 70% and 100 gave
+  `[0.0, 0.343]`.
+
 ### Tested in the cloud, and how
 
 - `cargo test`: unit tests for the setup file, matching, link planning, and the screen
@@ -112,6 +124,14 @@ WirePlumber 0.4.17, with made-up devices. Nothing has run on real sound hardware
 9. Separate tracks in Audacity itself (only arecord through pipewire-alsa was tried), and
    what a call does with the 3rd pair when it's on (5.1 names it center and LFE; my guess is
    some apps quiet or drop LFE).
+10. Headphones or speakers: `Node::output_kind` only reads the node's name and
+    description, because the registry doesn't pass `device.form-factor` or the active
+    port. Built-in sound and most Bluetooth names say neither, so those get "may feed
+    back". Reading the device's Route param would tell headphones from speakers on a
+    laptop; not built.
+11. Shift with `-` `+` on Konsole: Konsole sends `_` and `+` (guess, not checked). A
+    keypad `+` also sends `+`, so it steps 1%. On keyboards where `+` has its own key it
+    steps 1% too.
 
 ## Build, run and test
 

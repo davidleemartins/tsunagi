@@ -343,7 +343,7 @@ fn mixes_panel(c: &mut Canvas, app: &App, l: &Lay) {
 fn mix_details(c: &mut Canvas, app: &App, m: &Mix, mut y: i32, bottom: i32) {
     let line = |c: &mut Canvas, y: &mut i32, s: &str, k: K| {
         if *y <= bottom {
-            c.put_fit(2, *y, s, 19, k);
+            c.put_fit(2, *y, s, 20, k);
         }
         *y += 1;
     };
@@ -369,12 +369,8 @@ fn mix_details(c: &mut Canvas, app: &App, m: &Mix, mut y: i32, bottom: i32) {
         c,
         &mut y,
         &format!(
-            "tracks     {}",
-            if m.separate_tracks {
-                "separate"
-            } else {
-                "1 2 only"
-            }
+            "Separate tracks: {}",
+            if m.separate_tracks { "on" } else { "off" }
         ),
         K::Plain,
     );
@@ -474,8 +470,16 @@ struct SrcCols {
     route_w: i32,
 }
 
-fn src_cols(l: &Lay) -> SrcCols {
-    let route_w = 10;
+/// Source columns. The route column is only as wide as the longest route,
+/// so names get the rest.
+fn src_cols(l: &Lay, m: &Mix) -> SrcCols {
+    let route_w = m
+        .sources
+        .iter()
+        .map(|s| s.route_text().chars().count() as i32)
+        .max()
+        .unwrap_or(0)
+        .clamp(3, 14);
     let arrow = l.sx + l.sw - route_w - 2;
     let vol = arrow - 5;
     let meter = l.wide.then_some(vol - 6);
@@ -493,7 +497,7 @@ fn src_cols(l: &Lay) -> SrcCols {
 
 /// Draws the Sources column; returns the last row used.
 fn sources(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) -> i32 {
-    let k = src_cols(l);
+    let k = src_cols(l, m);
     let mut y = l.top;
     let dim_all = !m.on;
     if m.kind == MixKind::Output {
@@ -573,6 +577,23 @@ fn sources(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) -> i32 {
                 if right {
                     y += 1;
                 }
+            }
+            Row::Level(i) => {
+                let src = &m.sources[i];
+                if selected {
+                    c.bg(l.sx, y, l.sw + 1, Bg::Sel);
+                }
+                let w = l.sx + l.sw - k.name;
+                level_line(c, k.name, y, w, src.volume, src.mute, src.on);
+                y += 1;
+            }
+            Row::Balance(i) => {
+                if selected {
+                    c.bg(l.sx, y, l.sw + 1, Bg::Sel);
+                }
+                let w = l.sx + l.sw - k.name;
+                balance_line(c, k.name, y, w, m.sources[i].balance);
+                y += 1;
             }
             Row::Add => {
                 if selected {
@@ -701,6 +722,9 @@ fn channels(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
             &format!("└{}┘", "─".repeat(bw as usize - 2)),
             K::Dim,
         );
+        if super::pair_unheard(m, p) {
+            c.put_fit(l.cx + 1, y + 2, " not heard ", bw - 2, K::Bad);
+        }
         if s == Some(p as usize - 1) {
             c.bg(l.cx + 1, y + 1, bw - 2, Bg::Sel);
         }
@@ -758,14 +782,9 @@ fn listen(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
                     l.mx + 6,
                     y,
                     &o.name,
-                    vx - l.mx - 7,
+                    l.mw - 6,
                     if here { K::Title } else { K::Dim },
                 );
-                if o.mute {
-                    c.put(vx, y, "mute", K::Bad);
-                } else {
-                    c.put(vx, y, &format!("{:>3}%", o.volume), K::Plain);
-                }
                 let off = !o.on || !m.on;
                 if off {
                     c.dim(l.mx, y, l.mw + 1);
@@ -777,7 +796,15 @@ fn listen(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
                     } else {
                         "not plugged in".into()
                     };
-                    c.put_fit(l.mx + 6, y, &t, l.mw - 6, K::Dim);
+                    c.put_fit(l.mx + 6, y, &t, vx - l.mx - 7, K::Dim);
+                    if o.mute {
+                        c.put(vx, y, "mute", K::Bad);
+                    } else {
+                        c.put(vx, y, &format!("{:>3}%", o.volume), K::Plain);
+                    }
+                    if off {
+                        c.dim(l.mx, y, l.mw + 1);
+                    }
                     y += 2;
                 }
             }
@@ -802,6 +829,15 @@ fn listen(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
                     y += 1;
                 }
             }
+            Row::Level(i) => {
+                let o = &m.listen[i];
+                level_line(c, l.mx + 6, y, l.mw - 6, o.volume, o.mute, o.on);
+                y += 1;
+            }
+            Row::Balance(i) => {
+                balance_line(c, l.mx + 6, y, l.mw - 6, m.listen[i].balance);
+                y += 1;
+            }
             Row::Add => {
                 let label = if l.wide {
                     "+ add an output  "
@@ -812,6 +848,83 @@ fn listen(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
                 c.put(l.mx + 2 + n, y, "a", K::Key);
                 y += 1;
             }
+        }
+    }
+}
+
+/// The line under an opened source or output: volume, mute and on or off,
+/// each with its key.
+fn level_line(c: &mut Canvas, x: i32, y: i32, maxw: i32, volume: u8, mute: bool, on: bool) {
+    let bar_w = (maxw - 28).clamp(3, 10);
+    let filled = ((volume.min(100) as i32 * bar_w + 50) / 100).min(bar_w);
+    let mut bar = "█".repeat(filled as usize);
+    bar += &"░".repeat((bar_w - filled) as usize);
+    let s = |t: &str, k: K| (t.to_string(), k);
+    let groups = [
+        vec![
+            s("- +", K::Key),
+            (format!(" {bar}"), if mute { K::Dim } else { K::On }),
+            (format!(" {volume:>3}%"), K::Plain),
+        ],
+        vec![
+            s("  m", K::Key),
+            if mute {
+                s(" muted", K::Bad)
+            } else {
+                s(" not muted", K::Dim)
+            },
+        ],
+        vec![
+            s("  o", K::Key),
+            if on {
+                s(" on", K::On)
+            } else {
+                s(" off", K::Dim)
+            },
+        ],
+    ];
+    put_groups(c, x, y, maxw, &groups);
+}
+
+/// The balance line under an opened source or output.
+fn balance_line(c: &mut Canvas, x: i32, y: i32, maxw: i32, balance: i8) {
+    let w = if maxw >= 40 { 11 } else { 9 };
+    let pos = ((balance as i32 + 100) * (w - 1) + 100) / 200;
+    let track: String = (0..w).map(|i| if i == pos { '●' } else { '─' }).collect();
+    let what = if balance == 0 {
+        "middle".to_string()
+    } else {
+        super::balance_text(balance)
+            .trim_start_matches("balance ")
+            .to_string()
+    };
+    let s = |t: &str, k: K| (t.to_string(), k);
+    let mut groups = vec![
+        vec![
+            s("←→", K::Key),
+            s(" L ", K::Dim),
+            (track, K::Plain),
+            s(" R", K::Dim),
+        ],
+        vec![(format!("  {what}"), K::Plain)],
+    ];
+    if balance != 0 {
+        groups.push(vec![s("  b", K::Key), s(" middle", K::Dim)]);
+    }
+    put_groups(c, x, y, maxw, &groups);
+}
+
+/// Writes groups of pieces one after another, and stops before a group
+/// that doesn't fit, so a key is never shown without its word.
+fn put_groups(c: &mut Canvas, x: i32, y: i32, maxw: i32, groups: &[Vec<(String, K)>]) {
+    let mut cx = x;
+    for g in groups {
+        let n: i32 = g.iter().map(|(t, _)| t.chars().count() as i32).sum();
+        if cx + n > x + maxw {
+            break;
+        }
+        for (t, k) in g {
+            cx += c.put(cx, y, t, *k);
         }
     }
 }
@@ -945,10 +1058,7 @@ fn details(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
     let ss = sel(app, Focus::Sources);
     let ls = sel(app, Focus::Listen);
     let srows = app.source_rows();
-    let sel_src = ss.and_then(|r| srows.get(r)).and_then(|r| match r {
-        Row::Item(i) | Row::Side(i, _) => Some(*i),
-        Row::Add => None,
-    });
+    let sel_src = ss.and_then(|r| srows.get(r)).and_then(|r| r.item());
 
     // Sources and their ports.
     let mut y = l.top;
@@ -976,7 +1086,7 @@ fn details(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
         if sel_src == Some(i) {
             c.bg(l.sx, y, pdot - l.sx - 1, Bg::Sel);
         }
-        let k = src_cols(l);
+        let k = src_cols(l, m);
         c.put(
             l.sx,
             y,
@@ -1048,7 +1158,7 @@ fn details(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
     let mut oy = l.top;
     let mut outs: Vec<PortRow> = vec![];
     for (i, o) in m.listen.iter().enumerate() {
-        if ls.is_some_and(|r| matches!(app.listen_rows().get(r), Some(Row::Item(j)) | Some(Row::Side(j, _)) if *j == i)) {
+        if ls.is_some_and(|r| app.listen_rows().get(r).and_then(|r| r.item()) == Some(i)) {
             c.bg(l.mx + 5, oy, l.mw - 4, Bg::Sel);
         }
         c.put(
@@ -1149,7 +1259,12 @@ fn details(c: &mut Canvas, app: &App, l: &Lay, m: &Mix) {
 
 fn footer(c: &mut Canvas, app: &App, l: &Lay) {
     let y = l.h - 3;
-    let n = c.put_fit(2, y, &app.status.0, l.w - 4, K::Plain);
+    let main = if app.status.0.starts_with('⚠') {
+        K::Bad
+    } else {
+        K::Plain
+    };
+    let n = c.put_fit(2, y, &app.status.0, l.w - 4, main);
     if !app.status.1.is_empty() {
         c.put_fit(2 + n + 3, y, &app.status.1, l.w - 7 - n, K::Dim);
     }
@@ -1162,76 +1277,128 @@ fn footer(c: &mut Canvas, app: &App, l: &Lay) {
             K::Bad,
         );
     }
-    let keys: &[(&str, &str)] = if !l.wide {
-        &[
-            ("1-9", "send"),
-            ("a", "add"),
-            ("n", "new"),
-            ("?", "keys"),
-            ("q", "close"),
-        ]
-    } else if app.details {
-        &[
-            ("↑↓", "move"),
-            ("1-9", "pair on or off"),
-            ("⏎", "open app"),
-            ("a", "add"),
-            ("t", "separate tracks"),
-            ("i", "simple view"),
-            ("?", "all keys"),
-            ("q", "close"),
-        ]
-    } else {
-        match app.focus {
-            Focus::Mixes => &[
-                ("↑↓", "pick a mix"),
-                ("tab", "next column"),
-                ("space", "mix on or off"),
-                ("n", "new mix"),
-                ("d", "delete"),
-                ("e", "rename"),
-                ("?", "all keys"),
-                ("q", "close"),
-            ],
-            Focus::Channels => &[
-                ("↑↓", "move"),
-                ("c", "add pair"),
-                ("x", "remove last pair"),
-                ("- +", "mix volume"),
-                ("i", "details"),
-                ("?", "all keys"),
-                ("q", "close"),
-            ],
-            Focus::Listen => &[
-                ("↑↓", "move"),
-                ("1-9", "pair on or off"),
-                ("⏎", "open"),
-                ("a", "add output"),
-                ("- +", "volume"),
-                ("?", "all keys"),
-                ("q", "close"),
-            ],
-            Focus::Sources => &[
-                ("↑↓", "move"),
-                ("1-9", "pair on or off"),
-                ("⏎", "open app"),
-                ("a", "add"),
-                ("- +", "volume"),
-                ("i", "details"),
-                ("?", "all keys"),
-                ("q", "close"),
-            ],
-        }
-    };
+    let mut keys = footer_keys(app, l.wide);
+    // The last one or two (? and q) always stay; drop row keys from the
+    // end until everything fits.
+    let keep = if l.wide { 2 } else { 1 };
+    let need = |(k, d): &(&str, &str)| (k.chars().count() + d.chars().count() + 4) as i32;
+    while keys.len() > keep && 2 + keys.iter().map(need).sum::<i32>() > l.w - 2 {
+        keys.remove(keys.len() - keep - 1);
+    }
     let mut x = 2;
-    for (k, d) in keys {
-        let need = (k.chars().count() + d.chars().count() + 4) as i32;
-        if x + need > l.w - 2 {
+    for kd in &keys {
+        if x + need(kd) > l.w - 2 {
             break;
         }
+        let (k, d) = kd;
         x += c.put(x, l.h - 2, k, K::Key);
         x += c.put(x, l.h - 2, &format!(" {d}   "), K::Dim);
     }
+}
+
+/// The keys at the bottom: the ones that work on the row you're on, most
+/// useful first. Narrow windows show fewer and shorter ones.
+fn footer_keys(app: &App, wide: bool) -> Vec<(&'static str, &'static str)> {
+    const CHANNEL: (&str, &str) = ("1-9", "channel (3 = pair 3 4)");
+    let row = match app.focus {
+        Focus::Sources => app.selected_source_row(),
+        Focus::Listen => app.selected_listen_row(),
+        _ => None,
+    };
+    let item = |add: &'static str| -> Vec<(&'static str, &'static str)> {
+        match row {
+            Some(Row::Item(_)) => vec![
+                CHANNEL,
+                ("⏎", "open"),
+                ("- +", "volume"),
+                ("m", "mute"),
+                ("o", "on or off"),
+                ("x", "remove"),
+            ],
+            Some(Row::Level(_)) => vec![
+                ("- +", "volume"),
+                ("shift - +", "by 1%"),
+                ("m", "mute"),
+                ("o", "on or off"),
+                ("esc", "close"),
+            ],
+            Some(Row::Balance(_)) => vec![
+                ("←→", "balance"),
+                ("shift ←→", "by 1%"),
+                ("b", "middle"),
+                ("esc", "close"),
+            ],
+            Some(Row::Side(..)) => vec![
+                ("1-9", "channel on or off for this side"),
+                ("x", "clear this side"),
+                ("esc", "close"),
+            ],
+            Some(Row::Add) | None => vec![("⏎", add), ("tab", "next column")],
+        }
+    };
+    let mut v: Vec<(&'static str, &'static str)> = if app.details && wide {
+        vec![
+            ("↑↓", "move"),
+            CHANNEL,
+            ("⏎", "open"),
+            ("a", "add"),
+            ("t", "separate tracks"),
+            ("i", "simple view"),
+        ]
+    } else {
+        match app.focus {
+            Focus::Mixes => {
+                if app.row(Focus::Mixes) >= app.setup.mixes.len() {
+                    vec![("⏎", "new mix"), ("tab", "next column")]
+                } else {
+                    vec![
+                        ("↑↓", "pick a mix"),
+                        ("tab", "next column"),
+                        ("space", "mix on or off"),
+                        ("n", "new mix"),
+                        ("d", "delete"),
+                        ("e", "rename"),
+                    ]
+                }
+            }
+            Focus::Channels => {
+                let on_pair = app
+                    .current()
+                    .is_some_and(|m| app.row(Focus::Channels) < m.pairs as usize);
+                if on_pair {
+                    vec![
+                        ("⏎", "what goes in and who hears it"),
+                        ("c", "add pair"),
+                        ("x", "remove last pair"),
+                        ("- +", "mix volume"),
+                    ]
+                } else {
+                    vec![("⏎", "add pair"), ("- +", "mix volume")]
+                }
+            }
+            Focus::Sources => item("add source"),
+            Focus::Listen => item("add output"),
+        }
+    };
+    if wide {
+        v.push(("?", "all keys"));
+        v.push(("q", "close"));
+    } else {
+        // Short words so the important keys still fit.
+        for k in v.iter_mut() {
+            k.1 = match k.1 {
+                "channel (3 = pair 3 4)" => "channel",
+                "what goes in and who hears it" => "list",
+                "channel on or off for this side" => "channel",
+                "mix on or off" => "on/off",
+                "on or off" => "on/off",
+                "next column" => "next",
+                d => d,
+            };
+        }
+        v.push(("?", "keys"));
+    }
+    v
 }
 
 fn center(l: &Lay, w: i32, h: i32) -> (i32, i32) {
@@ -1283,46 +1450,54 @@ fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
             let left = [
                 ("↑↓ ←→", "move"),
                 ("tab", "next column"),
-                ("1-9", "turn a pair on or off"),
+                ("1-9", "channel: 3 is the pair 3 4"),
+                ("⏎", "open a row, or list a pair"),
                 ("x", "take it off"),
-                ("⏎", "open or close an app"),
-                ("a", "add a source"),
+                ("a", "add a source or output"),
                 ("c", "add a channel pair"),
                 ("n", "new mix"),
                 ("d", "delete a mix"),
+                ("e", "rename a mix"),
                 ("t", "separate tracks on or off"),
             ];
             let right = [
-                ("o", "source on or off"),
-                ("space", "mix on or off"),
-                ("m", "mute"),
                 ("- +", "volume"),
+                ("shift - +", "volume by 1%"),
+                ("m", "mute"),
+                ("o", "on or off"),
+                ("space", "mix on or off"),
+                ("←→ b", "balance, on its row"),
                 ("i", "details on or off"),
-                ("e", "rename a mix"),
                 ("?", "this list"),
                 ("q", "close Tsunagi"),
                 ("R", "reset everything"),
                 ("", ""),
             ];
-            let w = 70;
-            let h = left.len() as i32 * 2 + 3;
+            let w = 76;
+            // Two lines per key when there's room, one when there isn't.
+            let gap = if l.h >= left.len() as i32 * 2 + 5 {
+                2
+            } else {
+                1
+            };
+            let h = left.len() as i32 * gap + 4 - gap + 1;
             let (x, y) = center(l, w, h);
             let w = w.min(l.w - 2);
             c.dialog(x, y, w, h, "Keys");
             for (j, ((ka, da), (kb, db))) in left.iter().zip(right.iter()).enumerate() {
-                let yy = y + 2 + j as i32 * 2;
+                let yy = y + 2 + j as i32 * gap;
                 if yy >= y + h - 1 {
                     break;
                 }
                 c.put(x + 3, yy, ka, K::Key);
-                c.put(x + 13, yy, da, K::Plain);
+                c.put_fit(x + 13, yy, da, 28, K::Plain);
                 if w > 50 {
-                    c.put(x + 39, yy, kb, K::Key);
-                    c.put_fit(x + 47, yy, db, w - 49, K::Plain);
+                    c.put(x + 42, yy, kb, K::Key);
+                    c.put_fit(x + 53, yy, db, w - 55, K::Plain);
                 }
             }
         }
-        Dialog::Close => {
+        Dialog::Close { yes } => {
             let n = app.setup.mixes.iter().filter(|m| m.on).count();
             let first = if n == 0 {
                 "Nothing is live, so closing changes nothing.".to_string()
@@ -1336,18 +1511,21 @@ fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
                 (first.as_str(), K::Plain),
                 ("They'll be back next time you open this.", K::Plain),
                 ("", K::Plain),
-                ("⏎ closes, esc stays.", K::Dim),
+                (
+                    "←→ picks a button, ⏎ presses it. y closes, esc stays.",
+                    K::Dim,
+                ),
             ];
             text_box(
                 c,
                 l,
                 "Close Tsunagi?",
-                54,
+                60,
                 &lines,
-                Some(("Close", "Stay", true)),
+                Some(("Close", "Stay", *yes)),
             );
         }
-        Dialog::Reset => {
+        Dialog::Reset { yes } => {
             let n = app.setup.mixes.len();
             let mixes = if n == 1 {
                 "  your mix and all its wires".to_string()
@@ -1366,31 +1544,89 @@ fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
                 ),
                 ("other apps' settings, and PipeWire's own config.", K::Dim),
                 ("", K::Plain),
-                ("Press y to reset, or esc to cancel.", K::Plain),
+                (
+                    "←→ picks a button, ⏎ presses it. y resets, esc cancels.",
+                    K::Plain,
+                ),
             ];
             text_box(
                 c,
                 l,
                 "Reset everything?",
-                60,
+                62,
                 &lines,
-                Some(("Reset everything", "Cancel", false)),
+                Some(("Reset everything", "Cancel", *yes)),
             );
         }
-        Dialog::DeleteMix => {
+        Dialog::DeleteMix { yes } => {
             let lines = [
                 ("This removes the mix and its wires, and takes it", K::Plain),
                 ("out of your saved setup.", K::Plain),
                 ("", K::Plain),
-                ("Press y to delete it, or esc to keep it.", K::Plain),
+                (
+                    "←→ picks a button, ⏎ presses it. y deletes, esc keeps it.",
+                    K::Plain,
+                ),
             ];
             text_box(
                 c,
                 l,
                 &format!("Delete {mix_name}?"),
-                56,
+                64,
                 &lines,
-                Some(("Delete", "Keep", false)),
+                Some(("Delete", "Keep", *yes)),
+            );
+        }
+        Dialog::Pair { pair, sel } => {
+            let (a, b) = (pair * 2 - 1, pair * 2);
+            let Some(m) = app.current() else { return };
+            let tick = |inn: &[u8], right: &[u8]| {
+                let l = inn.contains(&a);
+                let r = right.contains(&b);
+                let any = inn.iter().chain(right).any(|c| *c == a || *c == b);
+                if l && r {
+                    "[x]"
+                } else if any {
+                    "[-]"
+                } else {
+                    "[ ]"
+                }
+            };
+            let mut lines: Vec<(String, String, K, bool)> = vec![];
+            lines.push(("GOES INTO IT".into(), String::new(), K::Head, false));
+            if m.sources.is_empty() {
+                lines.push(("  no sources yet".into(), String::new(), K::Dim, false));
+            }
+            for (j, s) in m.sources.iter().enumerate() {
+                lines.push((
+                    format!("{} {}", tick(&s.left, &s.right), s.name),
+                    if s.on { String::new() } else { "off".into() },
+                    K::Plain,
+                    j == *sel,
+                ));
+            }
+            lines.push((String::new(), String::new(), K::Plain, false));
+            lines.push(("HEARD ON".into(), String::new(), K::Head, false));
+            if m.listen.is_empty() {
+                lines.push(("  no outputs yet".into(), String::new(), K::Dim, false));
+            }
+            for (j, o) in m.listen.iter().enumerate() {
+                lines.push((
+                    format!("{} {}", tick(&o.left, &o.right), o.name),
+                    if o.on { String::new() } else { "off".into() },
+                    K::Plain,
+                    m.sources.len() + j == *sel,
+                ));
+            }
+            pick_box(
+                c,
+                l,
+                &format!("Channels {a} {b}"),
+                &lines,
+                &[
+                    "[-] means only one side uses it.",
+                    "space ticks or unticks, esc closes.",
+                ],
             );
         }
         Dialog::Rename { name } => {
@@ -1666,9 +1902,10 @@ mod tests {
         let mut app = sample();
         for d in [
             Dialog::Help,
-            Dialog::Close,
-            Dialog::Reset,
-            Dialog::DeleteMix,
+            Dialog::Close { yes: true },
+            Dialog::Reset { yes: false },
+            Dialog::DeleteMix { yes: false },
+            Dialog::Pair { pair: 1, sel: 0 },
             Dialog::NewMix {
                 name: "Podcast".into(),
                 template: 1,
@@ -1696,6 +1933,245 @@ mod tests {
         assert_eq!(hears_text(&l), "nothing");
     }
 
+    fn press(app: &mut App, code: crossterm::event::KeyCode) {
+        press_mod(app, code, crossterm::event::KeyModifiers::NONE);
+    }
+
+    fn press_mod(
+        app: &mut App,
+        code: crossterm::event::KeyCode,
+        m: crossterm::event::KeyModifiers,
+    ) {
+        app.key(crossterm::event::KeyEvent::new(code, m));
+    }
+
+    use crossterm::event::KeyCode as Kc;
+
+    #[test]
+    fn dialog_buttons_move_and_pick() {
+        let mut app = sample();
+        // Delete starts on Keep: ⏎ keeps the mix.
+        app.dialog = Some(Dialog::DeleteMix { yes: false });
+        press(&mut app, Kc::Enter);
+        assert_eq!(app.setup.mixes.len(), 1);
+        assert!(app.dialog.is_none());
+        // → moves to Delete, ⏎ deletes.
+        app.dialog = Some(Dialog::DeleteMix { yes: false });
+        press(&mut app, Kc::Right);
+        assert_eq!(app.dialog, Some(Dialog::DeleteMix { yes: true }));
+        let t = draw(&app, 116, 29).text();
+        assert!(t.contains("[ Delete ]"), "{t}");
+        press(&mut app, Kc::Tab);
+        assert_eq!(app.dialog, Some(Dialog::DeleteMix { yes: false }));
+        press(&mut app, Kc::Left);
+        press(&mut app, Kc::Enter);
+        assert!(app.setup.mixes.is_empty());
+        // Close starts on Close; ← then ⏎ stays.
+        let mut app = sample();
+        app.dialog = Some(Dialog::Close { yes: true });
+        press(&mut app, Kc::Left);
+        press(&mut app, Kc::Enter);
+        assert!(!app.quit && app.dialog.is_none());
+        app.dialog = Some(Dialog::Close { yes: true });
+        press(&mut app, Kc::Char('y'));
+        assert!(app.quit);
+        // Reset: esc cancels even with Reset picked.
+        let mut app = sample();
+        app.dialog = Some(Dialog::Reset { yes: false });
+        press(&mut app, Kc::Right);
+        press(&mut app, Kc::Esc);
+        assert_eq!(app.setup.mixes.len(), 1);
+    }
+
+    #[test]
+    fn shift_steps_volume_by_one() {
+        let mut app = sample();
+        app.focus = Focus::Sources;
+        app.cur[Focus::Sources.index()] = 0; // Firefox at 100
+        press(&mut app, Kc::Char('-'));
+        assert_eq!(app.setup.mixes[0].sources[0].volume, 95);
+        press(&mut app, Kc::Char('_'));
+        assert_eq!(app.setup.mixes[0].sources[0].volume, 94);
+        press(&mut app, Kc::Char('+'));
+        assert_eq!(app.setup.mixes[0].sources[0].volume, 95);
+        press(&mut app, Kc::Char('='));
+        assert_eq!(app.setup.mixes[0].sources[0].volume, 100);
+        // Terminals that report shift with the plain key.
+        press_mod(
+            &mut app,
+            Kc::Char('-'),
+            crossterm::event::KeyModifiers::SHIFT,
+        );
+        assert_eq!(app.setup.mixes[0].sources[0].volume, 99);
+    }
+
+    #[test]
+    fn opened_row_shows_volume_and_balance() {
+        let mut app = sample();
+        app.focus = Focus::Sources;
+        app.cur[Focus::Sources.index()] = 1; // USB Mic
+        press(&mut app, Kc::Enter);
+        let rows = app.source_rows();
+        assert_eq!(
+            &rows[1..7],
+            &[
+                Row::Item(1),
+                Row::Level(1),
+                Row::Balance(1),
+                Row::Side(1, false),
+                Row::Side(1, true),
+                Row::Add
+            ]
+        );
+        let t = draw(&app, 116, 29).text();
+        assert!(t.contains("85%  m not muted  o on"), "{t}");
+        assert!(t.contains("L ────●──── R  middle"), "{t}");
+        // Balance row: → moves right, shift → by 1, b back to the middle.
+        app.cur[Focus::Sources.index()] = 3;
+        press(&mut app, Kc::Right);
+        assert_eq!(app.setup.mixes[0].sources[1].balance, 5);
+        press_mod(&mut app, Kc::Right, crossterm::event::KeyModifiers::SHIFT);
+        assert_eq!(app.setup.mixes[0].sources[1].balance, 6);
+        assert_eq!(app.focus, Focus::Sources, "arrows don't leave the row");
+        let t = draw(&app, 116, 29).text();
+        assert!(t.contains("6% right"), "{t}");
+        press(&mut app, Kc::Char('b'));
+        assert_eq!(app.setup.mixes[0].sources[1].balance, 0);
+        for _ in 0..30 {
+            press(&mut app, Kc::Left);
+        }
+        assert_eq!(app.setup.mixes[0].sources[1].balance, -100);
+        assert!(draw(&app, 80, 24).text().contains("USB Mic"));
+        // m and o work on the volume row.
+        app.cur[Focus::Sources.index()] = 2;
+        press(&mut app, Kc::Char('m'));
+        assert!(app.setup.mixes[0].sources[1].mute);
+        let t = draw(&app, 116, 29).text();
+        assert!(t.contains("m muted"), "{t}");
+    }
+
+    #[test]
+    fn pair_list_ticks_sources_and_outputs() {
+        let mut app = sample();
+        app.focus = Focus::Channels;
+        app.cur[Focus::Channels.index()] = 1; // pair 3 4
+        press(&mut app, Kc::Enter);
+        assert_eq!(app.dialog, Some(Dialog::Pair { pair: 2, sel: 0 }));
+        let t = draw(&app, 116, 29).text();
+        assert!(t.contains("Channels 3 4"), "{t}");
+        assert!(t.contains("[ ] Firefox"), "{t}");
+        assert!(t.contains("[x] USB Mic"), "{t}");
+        assert!(t.contains("[x] Headphones"), "{t}");
+        press(&mut app, Kc::Char(' '));
+        assert_eq!(app.setup.mixes[0].sources[0].left, vec![1, 3]);
+        assert_eq!(app.setup.mixes[0].sources[0].right, vec![2, 4]);
+        press(&mut app, Kc::Down);
+        press(&mut app, Kc::Down);
+        press(&mut app, Kc::Char(' ')); // Headphones stop hearing 3 4
+        assert_eq!(app.setup.mixes[0].listen[0].left, vec![1]);
+        // Now nothing hears 3 4.
+        press(&mut app, Kc::Esc);
+        let t = draw(&app, 116, 29).text();
+        assert!(t.contains("not heard"), "{t}");
+        assert!(super::super::pair_unheard(&app.setup.mixes[0], 2));
+        app.setup.mixes[0].separate_tracks = true;
+        assert!(!super::super::pair_unheard(&app.setup.mixes[0], 2));
+    }
+
+    #[test]
+    fn sending_to_an_unheard_pair_says_so() {
+        let mut app = sample();
+        app.setup.mixes[0].listen[0].left = vec![1];
+        app.setup.mixes[0].listen[0].right = vec![2];
+        app.focus = Focus::Sources;
+        app.cur[Focus::Sources.index()] = 0;
+        press(&mut app, Kc::Char('3'));
+        assert!(
+            app.status.0.contains("Firefox now goes to 1 2 · 3 4"),
+            "{:?}",
+            app.status
+        );
+        assert!(
+            app.status.1.starts_with("Nothing hears 3 4 yet"),
+            "{:?}",
+            app.status
+        );
+    }
+
+    #[test]
+    fn mic_on_speakers_warns() {
+        let mut app = sample();
+        let mut mic = node(3, "alsa_input.usb", "Audio/Source", "USB Mic");
+        mic.class = "Audio/Source".into();
+        app.snap.graph.nodes.insert(3, mic);
+        // "Headphones" in the name: no warning.
+        assert_eq!(app.feedback_warning(), None);
+        // A name that doesn't say: may feed back.
+        app.snap.graph.nodes.get_mut(&1).unwrap().description = "Built-in Audio".into();
+        app.snap.graph.nodes.get_mut(&1).unwrap().name = "alsa_output.pci".into();
+        app.setup.mixes[0].listen[0].output = "alsa_output.pci".into();
+        let w = app.feedback_warning().unwrap();
+        assert!(w.0.contains("may feed back"), "{w:?}");
+        // Speakers: will feed back.
+        app.snap.graph.nodes.get_mut(&1).unwrap().description = "Desk Speakers".into();
+        let w = app.feedback_warning().unwrap();
+        assert!(w.0.contains("will feed back"), "{w:?}");
+        // The mic on a pair the output doesn't hear: fine.
+        app.setup.mixes[0].listen[0].left = vec![1];
+        app.setup.mixes[0].listen[0].right = vec![2];
+        assert_eq!(app.feedback_warning(), None);
+        // Apps aren't mics.
+        app.setup.mixes[0].listen[0].left = vec![1, 3];
+        app.setup.mixes[0].sources[1].mute = true;
+        assert_eq!(app.feedback_warning(), None);
+    }
+
+    #[test]
+    fn footer_follows_the_row() {
+        let mut app = sample();
+        app.focus = Focus::Sources;
+        app.cur[Focus::Sources.index()] = 0;
+        let t = draw(&app, 130, 29).text();
+        assert!(t.contains("1-9 channel (3 = pair 3 4)"), "{t}");
+        assert!(t.contains("x remove"), "{t}");
+        assert!(t.contains("m mute"), "{t}");
+        app.focus = Focus::Listen;
+        app.cur[Focus::Listen.index()] = 0;
+        let t = draw(&app, 130, 29).text();
+        assert!(t.contains("x remove"), "{t}");
+        let t = draw(&app, 80, 24).text();
+        assert!(t.contains("? keys"), "{t}");
+        app.focus = Focus::Channels;
+        let t = draw(&app, 116, 29).text();
+        assert!(t.contains("⏎ what goes in and who hears it"), "{t}");
+    }
+
+    #[test]
+    fn adding_a_pair_names_its_key() {
+        let mut app = sample();
+        press(&mut app, Kc::Char('c'));
+        assert_eq!(app.status.0, "Added channels 5 6 to Stream Mix");
+        assert!(app.status.1.starts_with("press 5 "), "{:?}", app.status);
+    }
+
+    #[test]
+    fn long_names_get_the_room() {
+        let mut app = sample();
+        app.setup.mixes[0].sources[1].name = "Built-in Audio Analog Stereo".into();
+        app.setup.mixes[0].listen[0].name = "Built-in Audio Analog Stereo".into();
+        let t = draw(&app, 140, 29).text();
+        assert_eq!(t.matches("Built-in Audio Analog Stereo").count(), 2, "{t}");
+    }
+
+    #[test]
+    fn details_say_separate_tracks() {
+        let mut app = sample();
+        app.details = true;
+        assert!(draw(&app, 116, 29).text().contains("Separate tracks: off"));
+        app.setup.mixes[0].separate_tracks = true;
+        assert!(draw(&app, 116, 29).text().contains("Separate tracks: on"));
+    }
+
     #[test]
     fn bars_follow_db() {
         assert_eq!(bar(0.0), '▁');
@@ -1717,11 +2193,25 @@ mod look {
             app.details = details;
             println!("{}", draw(&app, w, h).text());
         }
+        // An opened source and an opened output.
+        app.focus = Focus::Sources;
+        app.open_source = Some(1);
+        app.open_listen = Some(0);
+        app.cur[Focus::Sources.index()] = 3;
+        for (w, h) in [(116, 29), (80, 24)] {
+            println!("{}", draw(&app, w, h).text());
+        }
+        app.open_source = None;
+        app.open_listen = None;
+        app.focus = Focus::Channels;
+        app.dialog = Some(Dialog::Pair { pair: 2, sel: 1 });
+        println!("{}", draw(&app, 116, 29).text());
+        app.dialog = None;
         app.details = false;
         for d in [
             Dialog::Help,
-            Dialog::Close,
-            Dialog::Reset,
+            Dialog::Close { yes: true },
+            Dialog::Reset { yes: false },
             Dialog::NewMix {
                 name: "Podcast".into(),
                 template: 1,

@@ -137,12 +137,20 @@ impl Drop for Engine {
 struct Knob {
     _node: Rc<pw::node::Node>,
     _listener: pw::node::NodeListener,
-    want: Rc<Cell<(f32, bool)>>,
+    want: Rc<Cell<Want>>,
     apply: Rc<dyn Fn()>,
 }
 
+/// Left and right volume (linear) and mute. Channels take turns: odd
+/// channels get the left volume, even ones the right.
+type Want = ([f32; 2], bool);
+
+fn channel_volumes(v: [f32; 2], channels: usize) -> Vec<f32> {
+    (0..channels).map(|i| v[i % 2]).collect()
+}
+
 impl Knob {
-    fn new(node: pw::node::Node, channels: usize, want: (f32, bool)) -> Knob {
+    fn new(node: pw::node::Node, channels: usize, want: Want) -> Knob {
         let node = Rc::new(node);
         let want = Rc::new(Cell::new(want));
         let last_fix = Rc::new(Cell::new(Instant::now() - Duration::from_secs(10)));
@@ -152,7 +160,7 @@ impl Knob {
             let want = want.clone();
             Rc::new(move || {
                 let (v, m) = want.get();
-                let bytes = props_pod(&vec![v; channels], m);
+                let bytes = props_pod(&channel_volumes(v, channels), m);
                 if let Some(pod) = Pod::from_bytes(&bytes) {
                     node.set_param(spa::param::ParamType::Props, 0, pod);
                 }
@@ -171,8 +179,11 @@ impl Knob {
                         return;
                     };
                     let (v, m) = want.get();
-                    let off =
-                        vols.iter().any(|x| (x - v).abs() > 0.001) || mute.is_some_and(|x| x != m);
+                    let off = vols
+                        .iter()
+                        .enumerate()
+                        .any(|(i, x)| (x - v[i % 2]).abs() > 0.001)
+                        || mute.is_some_and(|x| x != m);
                     if off {
                         // Don't fight forever if something keeps changing it.
                         if last_fix.get().elapsed() > Duration::from_secs(2) {
@@ -198,7 +209,7 @@ impl Knob {
         k
     }
 
-    fn set(&self, want: (f32, bool)) {
+    fn set(&self, want: Want) {
         if self.want.get() != want {
             self.want.set(want);
             (self.apply)();
@@ -280,13 +291,13 @@ struct MixObj {
     channels: u8,
     separate_tracks: bool,
     _proxy: pw::node::Node,
-    want: (f32, bool),
+    want: Want,
     knob: Option<(u32, Knob)>,
 }
 
 struct LoopObj {
     module: *mut pw::sys::pw_impl_module,
-    want: (f32, bool),
+    want: Want,
     knob: Option<(u32, Knob)>,
 }
 
@@ -688,7 +699,8 @@ fn reconcile(
     let setup = s.setup.clone();
     for mix in setup.mixes.iter().filter(|m| m.on) {
         let channels = mix.channels();
-        let want = (crate::setup::volume_to_linear(mix.volume), false);
+        let v = crate::setup::volume_to_linear(mix.volume);
+        let want = ([v, v], false);
         let same = s.mixes.get(&mix.id).is_some_and(|m| {
             m.kind == mix.kind && m.channels == channels && m.separate_tracks == mix.separate_tracks
         });
@@ -1058,6 +1070,15 @@ mod tests {
         assert_eq!(
             positions(10, true),
             "[ FL FR RL RR FC LFE SL SR AUX8 AUX9 ]"
+        );
+    }
+
+    #[test]
+    fn volumes_take_turns_by_side() {
+        assert_eq!(channel_volumes([0.5, 1.0], 2), vec![0.5, 1.0]);
+        assert_eq!(
+            channel_volumes([0.5, 1.0], 5),
+            vec![0.5, 1.0, 0.5, 1.0, 0.5]
         );
     }
 

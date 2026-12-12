@@ -115,9 +115,12 @@ rm -r ~/.config/tsunagi
 | --- | --- |
 | `↑` `↓` | move |
 | `tab` `←` `→` | change column |
-| `⏎` | open a source or output, to set left and right on their own |
-| `1`–`9` | send to that pair (or that one channel when opened) |
-| `-` `+` | volume |
+| `⏎` | open a source or output: volume, balance, and left and right on their own |
+| `⏎` on a pair | list what goes into it and what hears it, and tick them |
+| `1`–`9`, `0` | channels: `3` sends to the pair `3 4` (or just channel 3 when a side is opened) |
+| `-` `+` | volume, 5% at a time |
+| shift `-` `+` | volume, 1% at a time |
+| `←` `→` `b` | balance, on the balance line (`b` puts it back in the middle) |
 | `m` | mute |
 | `o` | on or off |
 | `space` | turn the whole mix on or off |
@@ -130,6 +133,9 @@ rm -r ~/.config/tsunagi
 | `R` | reset everything |
 | `?` | all the keys |
 | `q` | quit |
+
+The bottom line shows the keys for the row you're on. In the close, delete and reset
+boxes, `←` `→` or `tab` pick a button and `⏎` presses it; `y` and `esc` still work.
 
 ## Other options
 

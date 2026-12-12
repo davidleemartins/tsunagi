@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 /// Channels go up to 10, so a mix has at most 5 pairs (keys 1-9 and 0).
 pub const MAX_PAIRS: u8 = 5;
 pub const MAX_VOLUME: u8 = 150;
+pub const MAX_BALANCE: i8 = 100;
 pub const NODE_PREFIX: &str = "tsunagi.";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -35,6 +36,9 @@ fn one_pair() -> u8 {
 }
 fn is_false(b: &bool) -> bool {
     !*b
+}
+fn is_zero(n: &i8) -> bool {
+    *n == 0
 }
 
 impl Default for Setup {
@@ -111,6 +115,10 @@ pub struct Source {
     /// Mix channels (1-based) the source's right side goes to.
     #[serde(default)]
     pub right: Vec<u8>,
+    /// Left and right balance, -100 (left only) to 100 (right only).
+    /// Saved only when it isn't in the middle.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub balance: i8,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -130,6 +138,10 @@ pub struct Listen {
     /// Mix channels heard on the output's right side.
     #[serde(default)]
     pub right: Vec<u8>,
+    /// Left and right balance, -100 (left only) to 100 (right only).
+    /// Saved only when it isn't in the middle.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub balance: i8,
 }
 
 /// Anything with a left and right list of channels: sources and Listen on rows.
@@ -265,6 +277,7 @@ impl Source {
             mute: false,
             left: vec![1],
             right: vec![2],
+            balance: 0,
         }
     }
 }
@@ -279,6 +292,7 @@ impl Listen {
             mute: false,
             left: vec![1],
             right: vec![2],
+            balance: 0,
         }
     }
 }
@@ -364,6 +378,19 @@ impl Setup {
             if !ids.insert(m.id.clone()) {
                 return Err(format!("two mixes use the id \"{}\"", m.id));
             }
+            let bal = m
+                .sources
+                .iter()
+                .map(|s| (&s.name, s.balance))
+                .chain(m.listen.iter().map(|l| (&l.name, l.balance)));
+            for (name, b) in bal {
+                if !(-MAX_BALANCE..=MAX_BALANCE).contains(&b) {
+                    return Err(format!(
+                        "\"{name}\" in mix \"{}\" has balance {b}; it can be -{MAX_BALANCE} to {MAX_BALANCE}",
+                        m.name
+                    ));
+                }
+            }
             if m.pairs == 0 || m.pairs > MAX_PAIRS {
                 return Err(format!(
                     "mix \"{}\" has {} pairs; it can have 1 to {MAX_PAIRS}",
@@ -394,6 +421,13 @@ pub fn slug(name: &str) -> String {
 pub fn volume_to_linear(percent: u8) -> f32 {
     let v = percent as f32 / 100.0;
     v * v * v
+}
+
+/// Balance (-100..100) to left and right gains: the far side gets quieter,
+/// the near side stays as it is.
+pub fn balance_gains(balance: i8) -> (f32, f32) {
+    let b = balance.clamp(-MAX_BALANCE, MAX_BALANCE) as f32 / MAX_BALANCE as f32;
+    ((1.0 - b.max(0.0)), (1.0 + b.min(0.0)))
 }
 
 /// Where the setup file lives: `$TSUNAGI_CONFIG`, or
@@ -502,6 +536,7 @@ mod tests {
         assert_eq!(m.sources[0].by, MatchBy::App);
         assert!(m.sources[0].left.is_empty());
         assert!(!m.separate_tracks);
+        assert_eq!(m.sources[0].balance, 0);
     }
 
     #[test]
@@ -513,6 +548,29 @@ mod tests {
         assert!(text.contains("separate_tracks = true"));
         let back: Setup = toml::from_str(&text).unwrap();
         assert!(back.mixes[0].separate_tracks);
+    }
+
+    #[test]
+    fn balance_saved_only_when_moved() {
+        let mut s = sample();
+        assert!(!to_text(&s).contains("balance"));
+        s.mixes[0].sources[0].balance = -30;
+        s.mixes[0].listen[0].balance = 100;
+        let text = to_text(&s);
+        assert!(text.contains("balance = -30"), "{text}");
+        let back: Setup = toml::from_str(&text).unwrap();
+        assert_eq!(back, s);
+        assert!(back.check().is_ok());
+        s.mixes[0].sources[0].balance = 101;
+        assert!(s.check().is_err());
+    }
+
+    #[test]
+    fn balance_turns_one_side_down() {
+        assert_eq!(balance_gains(0), (1.0, 1.0));
+        assert_eq!(balance_gains(50), (0.5, 1.0));
+        assert_eq!(balance_gains(-100), (1.0, 0.0));
+        assert_eq!(balance_gains(-128), (1.0, 0.0));
     }
 
     #[test]

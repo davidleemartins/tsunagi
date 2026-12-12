@@ -6,7 +6,7 @@ pub mod draw;
 use crate::engine::{Cmd, Engine, Event, Options, Snapshot};
 use crate::graph::Node;
 use crate::setup::{
-    self, Listen, MAX_PAIRS, MAX_VOLUME, MatchBy, Mix, MixKind, Setup, Sides, Source,
+    self, Listen, MAX_BALANCE, MAX_PAIRS, MAX_VOLUME, MatchBy, Mix, MixKind, Setup, Sides, Source,
 };
 use crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::collections::{HashMap, VecDeque};
@@ -55,8 +55,34 @@ pub enum Row {
     Item(usize),
     /// One side of an opened item: false = left, true = right.
     Side(usize, bool),
+    /// Volume, mute and on/off of an opened item.
+    Level(usize),
+    /// Left and right balance of an opened item.
+    Balance(usize),
     /// The "+ add" row.
     Add,
+}
+
+impl Row {
+    /// The source or output this row belongs to.
+    pub fn item(self) -> Option<usize> {
+        match self {
+            Row::Item(i) | Row::Side(i, _) | Row::Level(i) | Row::Balance(i) => Some(i),
+            Row::Add => None,
+        }
+    }
+}
+
+/// Rows of an item: the item itself, then when it's opened its volume,
+/// balance, and left and right sides.
+fn item_rows(v: &mut Vec<Row>, i: usize, open: bool) {
+    v.push(Row::Item(i));
+    if open {
+        v.push(Row::Level(i));
+        v.push(Row::Balance(i));
+        v.push(Row::Side(i, false));
+        v.push(Row::Side(i, true));
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -86,9 +112,21 @@ pub enum Dialog {
     Rename {
         name: String,
     },
-    DeleteMix,
-    Close,
-    Reset,
+    /// `yes` is true when the button that goes ahead is picked.
+    DeleteMix {
+        yes: bool,
+    },
+    Close {
+        yes: bool,
+    },
+    Reset {
+        yes: bool,
+    },
+    /// What goes into a pair and what hears it, as a list to tick.
+    Pair {
+        pair: u8,
+        sel: usize,
+    },
 }
 
 pub const TEMPLATES: [(&str, &str); 3] = [
@@ -102,6 +140,80 @@ pub const TEMPLATES: [(&str, &str); 3] = [
     ),
     ("Empty", "nothing added yet"),
 ];
+
+/// What a key does in a dialog with two buttons.
+enum Answer {
+    Yes,
+    No,
+    /// Still open, with this button picked (true = the one that goes ahead).
+    Pick(bool),
+}
+
+/// Keys for a two-button dialog: ←→ or tab move between the buttons, ⏎
+/// picks the highlighted one, y goes ahead, n or esc cancels. q closes the
+/// Close dialog too, since q is how it was opened.
+fn button(k: &KeyEvent, yes: bool) -> Answer {
+    match k.code {
+        KeyCode::Left
+        | KeyCode::Right
+        | KeyCode::Tab
+        | KeyCode::BackTab
+        | KeyCode::Char('h')
+        | KeyCode::Char('l') => Answer::Pick(!yes),
+        KeyCode::Enter if yes => Answer::Yes,
+        KeyCode::Enter => Answer::No,
+        KeyCode::Char('y') => Answer::Yes,
+        KeyCode::Esc | KeyCode::Char('n') => Answer::No,
+        _ => Answer::Pick(yes),
+    }
+}
+
+/// "center", "30% left", "left only".
+pub fn balance_text(b: i8) -> String {
+    match b {
+        0 => "balance in the middle".into(),
+        -100 => "left only".into(),
+        100 => "right only".into(),
+        b if b < 0 => format!("balance {}% left", -(b as i16)),
+        b => format!("balance {b}% right"),
+    }
+}
+
+/// True when any of these channels is in the pair.
+pub fn feeds_pair<'a>(mut chans: impl Iterator<Item = &'a u8>, pair: u8) -> bool {
+    let (a, b) = (pair * 2 - 1, pair * 2);
+    chans.any(|c| *c == a || *c == b)
+}
+
+/// A pair that has sources going into it but that nothing can hear: no
+/// output in Listen on hears it, and calls and other apps get only 1 2
+/// (unless separate tracks is on).
+pub fn pair_unheard(m: &Mix, pair: u8) -> bool {
+    if pair == 1 || m.separate_tracks {
+        return false;
+    }
+    let fed = m
+        .sources
+        .iter()
+        .any(|s| s.on && feeds_pair(s.left.iter().chain(&s.right), pair));
+    let heard = m
+        .listen
+        .iter()
+        .any(|o| o.on && feeds_pair(o.left.iter().chain(&o.right), pair));
+    fed && !heard
+}
+
+/// A mic or line in: a device source that isn't one of our mixes. When it's
+/// unplugged, its PipeWire name still says what it was.
+fn is_mic(g: &crate::graph::Graph, s: &Source) -> bool {
+    if s.by != MatchBy::Device || crate::graph::is_mix_node(&s.match_name) {
+        return false;
+    }
+    match g.node_by_name(&s.match_name) {
+        Some(n) => n.is_source() && !n.name.starts_with(setup::NODE_PREFIX),
+        None => s.match_name.contains("_input."),
+    }
+}
 
 pub struct App {
     pub setup: Setup,
@@ -184,11 +296,7 @@ impl App {
         let mut v = vec![];
         if let Some(m) = self.current() {
             for i in 0..m.sources.len() {
-                v.push(Row::Item(i));
-                if self.open_source == Some(i) {
-                    v.push(Row::Side(i, false));
-                    v.push(Row::Side(i, true));
-                }
+                item_rows(&mut v, i, self.open_source == Some(i));
             }
             v.push(Row::Add);
         }
@@ -199,11 +307,7 @@ impl App {
         let mut v = vec![];
         if let Some(m) = self.current() {
             for i in 0..m.listen.len() {
-                v.push(Row::Item(i));
-                if self.open_listen == Some(i) {
-                    v.push(Row::Side(i, false));
-                    v.push(Row::Side(i, true));
-                }
+                item_rows(&mut v, i, self.open_listen == Some(i));
             }
             v.push(Row::Add);
         }
@@ -286,7 +390,7 @@ impl App {
         if k.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(k.code, KeyCode::Char('c') | KeyCode::Char('q'))
         {
-            self.dialog = Some(Dialog::Close);
+            self.dialog = Some(Dialog::Close { yes: true });
             return;
         }
         if self.dialog.is_some() {
@@ -295,6 +399,21 @@ impl App {
         }
         let n = self.rows_in(self.focus);
         let f = self.focus.index();
+        let fine = k.modifiers.contains(KeyModifiers::SHIFT);
+        if self.on_balance_row() {
+            match k.code {
+                KeyCode::Left | KeyCode::Char('h') => {
+                    return self.balance(if fine { -1 } else { -5 });
+                }
+                KeyCode::Right | KeyCode::Char('l') => {
+                    return self.balance(if fine { 1 } else { 5 });
+                }
+                KeyCode::Char('H') => return self.balance(-1),
+                KeyCode::Char('L') => return self.balance(1),
+                KeyCode::Char('b') => return self.center_balance(),
+                _ => {}
+            }
+        }
         match k.code {
             KeyCode::Up | KeyCode::Char('k') => {
                 self.cur[f] = self.row(self.focus).saturating_sub(1);
@@ -328,8 +447,8 @@ impl App {
                 }
             }
             KeyCode::Char('?') => self.dialog = Some(Dialog::Help),
-            KeyCode::Char('q') => self.dialog = Some(Dialog::Close),
-            KeyCode::Char('R') => self.dialog = Some(Dialog::Reset),
+            KeyCode::Char('q') => self.dialog = Some(Dialog::Close { yes: true }),
+            KeyCode::Char('R') => self.dialog = Some(Dialog::Reset { yes: false }),
             KeyCode::Char('i') => self.details = !self.details,
             KeyCode::Char('n') => {
                 self.dialog = Some(Dialog::NewMix {
@@ -347,7 +466,7 @@ impl App {
             KeyCode::Char('c') => self.add_pair(),
             KeyCode::Char('d') => {
                 if self.current().is_some() {
-                    self.dialog = Some(Dialog::DeleteMix);
+                    self.dialog = Some(Dialog::DeleteMix { yes: false });
                 }
             }
             KeyCode::Char('e') | KeyCode::F(2) => {
@@ -361,8 +480,12 @@ impl App {
             KeyCode::Char('o') => self.toggle_on(),
             KeyCode::Char('t') => self.toggle_tracks(),
             KeyCode::Char('m') => self.toggle_mute(),
-            KeyCode::Char('-') | KeyCode::Char('_') => self.volume(-5),
-            KeyCode::Char('+') | KeyCode::Char('=') => self.volume(5),
+            // Shift with - or + steps by 1. Most terminals send _ for
+            // shift and -, and + for shift and =.
+            KeyCode::Char('_') => self.volume(-1),
+            KeyCode::Char('+') => self.volume(1),
+            KeyCode::Char('-') => self.volume(if fine { -1 } else { -5 }),
+            KeyCode::Char('=') => self.volume(if fine { 1 } else { 5 }),
             KeyCode::Char('x') | KeyCode::Delete | KeyCode::Backspace => self.take_off(),
             KeyCode::Char(c @ '0'..='9') => {
                 let ch = if c == '0' { 10 } else { c as u8 - b'0' };
@@ -406,7 +529,8 @@ impl App {
                 }
             }
             Focus::Sources => match self.selected_source_row() {
-                Some(Row::Item(i)) | Some(Row::Side(i, _)) => {
+                Some(r @ (Row::Item(_) | Row::Side(..) | Row::Level(_) | Row::Balance(_))) => {
+                    let i = r.item().unwrap_or(0);
                     self.open_source = if self.open_source == Some(i) {
                         None
                     } else {
@@ -422,14 +546,21 @@ impl App {
                 None => {}
             },
             Focus::Channels => {
-                if let Some(m) = self.current()
-                    && self.row(Focus::Channels) >= m.pairs as usize
-                {
-                    self.add_pair();
+                if let Some(m) = self.current() {
+                    let row = self.row(Focus::Channels);
+                    if row >= m.pairs as usize {
+                        self.add_pair();
+                    } else {
+                        self.dialog = Some(Dialog::Pair {
+                            pair: row as u8 + 1,
+                            sel: 0,
+                        });
+                    }
                 }
             }
             Focus::Listen => match self.selected_listen_row() {
-                Some(Row::Item(i)) | Some(Row::Side(i, _)) => {
+                Some(r @ (Row::Item(_) | Row::Side(..) | Row::Level(_) | Row::Balance(_))) => {
+                    let i = r.item().unwrap_or(0);
                     self.open_listen = if self.open_listen == Some(i) {
                         None
                     } else {
@@ -478,25 +609,95 @@ impl App {
         };
         let mix = self.mix;
         let m = &mut self.setup.mixes[mix];
-        let (item, name): (&mut dyn Sides, String) = match (is_src, row) {
-            (true, Row::Item(i)) | (true, Row::Side(i, _)) => {
-                let n = m.sources[i].name.clone();
-                (&mut m.sources[i], format!("{n} now goes to"))
-            }
-            (false, Row::Item(i)) | (false, Row::Side(i, _)) => {
-                let n = m.listen[i].name.clone();
-                (&mut m.listen[i], format!("{n} now hears"))
-            }
-            (_, Row::Add) => return,
+        let Some(i) = row.item() else { return };
+        let (item, name): (&mut dyn Sides, String) = if is_src {
+            let n = m.sources[i].name.clone();
+            (&mut m.sources[i], format!("{n} now goes to"))
+        } else {
+            let n = m.listen[i].name.clone();
+            (&mut m.listen[i], format!("{n} now hears"))
         };
         match row {
-            Row::Item(_) => item.toggle_pair(pair),
             Row::Side(_, right) => item.toggle_side(right, ch),
-            Row::Add => {}
+            _ => item.toggle_pair(pair),
         }
         let text = item.route_text();
-        self.say(format!("{name} {text}"), "");
+        let hint = if is_src {
+            self.unheard_hint(i)
+        } else {
+            String::new()
+        };
+        self.say(format!("{name} {text}"), hint);
         self.changed();
+        self.check_feedback();
+    }
+
+    /// "Nothing hears 3 4 yet…" when a source goes to a pair nobody hears.
+    fn unheard_hint(&self, source: usize) -> String {
+        let Some(m) = self.current() else {
+            return String::new();
+        };
+        let Some(s) = m.sources.get(source) else {
+            return String::new();
+        };
+        let pairs: Vec<u8> = (1..=m.pairs)
+            .filter(|p| pair_unheard(m, *p) && feeds_pair(s.left.iter().chain(&s.right), *p))
+            .collect();
+        match pairs.first() {
+            Some(p) => format!(
+                "Nothing hears {} {} yet: calls get only 1 2. Add it to an output, or turn on separate tracks (i, t).",
+                p * 2 - 1,
+                p * 2
+            ),
+            None => String::new(),
+        }
+    }
+
+    /// After a change to what goes where: warn when a mic can reach speakers.
+    fn check_feedback(&mut self) {
+        if let Some((main, rest)) = self.feedback_warning() {
+            self.say(main, rest);
+        }
+    }
+
+    /// A mic (or line in) that goes into a pair your speakers hear.
+    pub fn feedback_warning(&self) -> Option<(String, String)> {
+        let m = self.current()?;
+        if !m.on {
+            return None;
+        }
+        let g = &self.snap.graph;
+        for s in m.sources.iter().filter(|s| s.on && !s.mute) {
+            if !is_mic(g, s) {
+                continue;
+            }
+            let chans: Vec<u8> = s.left.iter().chain(&s.right).copied().collect();
+            for o in m.listen.iter().filter(|o| o.on && !o.mute) {
+                if !o.left.iter().chain(&o.right).any(|c| chans.contains(c)) {
+                    continue;
+                }
+                let kind = g
+                    .node_by_name(&o.output)
+                    .map(|n| n.output_kind())
+                    .unwrap_or(crate::graph::OutputKind::Unknown);
+                match kind {
+                    crate::graph::OutputKind::Headphones => {}
+                    crate::graph::OutputKind::Speakers => {
+                        return Some((
+                            format!("⚠ {} plays on {}, so it will feed back", s.name, o.name),
+                            "use headphones, or take it off that pair".into(),
+                        ));
+                    }
+                    crate::graph::OutputKind::Unknown => {
+                        return Some((
+                            format!("⚠ {} plays on {}, which may feed back", s.name, o.name),
+                            "fine on headphones; on speakers, take it off that pair".into(),
+                        ));
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn add_pair(&mut self) {
@@ -506,7 +707,7 @@ impl App {
             let name = m.name.clone();
             self.say(
                 format!("Added channels {a} {b} to {name}"),
-                "press a number on a source to send it there",
+                format!("press {} on a source or output to use them", a % 10),
             );
             self.changed();
         } else {
@@ -575,7 +776,7 @@ impl App {
                     self.say("A mix keeps at least one pair", "");
                 }
             }
-            Focus::Mixes => self.dialog = Some(Dialog::DeleteMix),
+            Focus::Mixes => self.dialog = Some(Dialog::DeleteMix { yes: false }),
         }
     }
 
@@ -619,7 +820,7 @@ impl App {
         match self.focus {
             Focus::Mixes => self.toggle_mix(),
             Focus::Sources => {
-                let Some(Row::Item(i) | Row::Side(i, _)) = self.selected_source_row() else {
+                let Some(i) = self.selected_source_row().and_then(Row::item) else {
                     return;
                 };
                 let s = &mut self.setup.mixes[self.mix].sources[i];
@@ -627,9 +828,10 @@ impl App {
                 let t = format!("{} is {}", s.name, if s.on { "on" } else { "off" });
                 self.say(t, "");
                 self.changed();
+                self.check_feedback();
             }
             Focus::Listen => {
-                let Some(Row::Item(i) | Row::Side(i, _)) = self.selected_listen_row() else {
+                let Some(i) = self.selected_listen_row().and_then(Row::item) else {
                     return;
                 };
                 let l = &mut self.setup.mixes[self.mix].listen[i];
@@ -637,6 +839,7 @@ impl App {
                 let t = format!("{} is {}", l.name, if l.on { "on" } else { "off" });
                 self.say(t, "");
                 self.changed();
+                self.check_feedback();
             }
             Focus::Channels => {}
         }
@@ -645,7 +848,7 @@ impl App {
     fn toggle_mute(&mut self) {
         match self.focus {
             Focus::Sources => {
-                let Some(Row::Item(i) | Row::Side(i, _)) = self.selected_source_row() else {
+                let Some(i) = self.selected_source_row().and_then(Row::item) else {
                     return;
                 };
                 let s = &mut self.setup.mixes[self.mix].sources[i];
@@ -655,7 +858,7 @@ impl App {
                 self.changed();
             }
             Focus::Listen => {
-                let Some(Row::Item(i) | Row::Side(i, _)) = self.selected_listen_row() else {
+                let Some(i) = self.selected_listen_row().and_then(Row::item) else {
                     return;
                 };
                 let l = &mut self.setup.mixes[self.mix].listen[i];
@@ -680,7 +883,7 @@ impl App {
                 format!("{} at {v}%", m.name)
             }
             Focus::Sources => {
-                let Some(Row::Item(i) | Row::Side(i, _)) = self.selected_source_row() else {
+                let Some(i) = self.selected_source_row().and_then(Row::item) else {
                     return;
                 };
                 let s = &mut self.setup.mixes[self.mix].sources[i];
@@ -688,7 +891,7 @@ impl App {
                 format!("{} at {v}%", s.name)
             }
             Focus::Listen => {
-                let Some(Row::Item(i) | Row::Side(i, _)) = self.selected_listen_row() else {
+                let Some(i) = self.selected_listen_row().and_then(Row::item) else {
                     return;
                 };
                 let l = &mut self.setup.mixes[self.mix].listen[i];
@@ -697,6 +900,52 @@ impl App {
             }
         };
         self.say(msg, "");
+        self.changed();
+    }
+
+    fn on_balance_row(&self) -> bool {
+        match self.focus {
+            Focus::Sources => matches!(self.selected_source_row(), Some(Row::Balance(_))),
+            Focus::Listen => matches!(self.selected_listen_row(), Some(Row::Balance(_))),
+            _ => false,
+        }
+    }
+
+    /// The balance of the selected source or output.
+    fn balance_mut(&mut self) -> Option<(&mut i8, String)> {
+        let mix = self.mix;
+        match self.focus {
+            Focus::Sources => {
+                let i = self.selected_source_row().and_then(Row::item)?;
+                let s = self.setup.mixes.get_mut(mix)?.sources.get_mut(i)?;
+                Some((&mut s.balance, s.name.clone()))
+            }
+            Focus::Listen => {
+                let i = self.selected_listen_row().and_then(Row::item)?;
+                let l = self.setup.mixes.get_mut(mix)?.listen.get_mut(i)?;
+                Some((&mut l.balance, l.name.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    fn balance(&mut self, delta: i16) {
+        let Some((b, name)) = self.balance_mut() else {
+            return;
+        };
+        let max = MAX_BALANCE as i16;
+        *b = (*b as i16 + delta).clamp(-max, max) as i8;
+        let t = format!("{name}: {}", balance_text(*b));
+        self.say(t, "");
+        self.changed();
+    }
+
+    fn center_balance(&mut self) {
+        let Some((b, name)) = self.balance_mut() else {
+            return;
+        };
+        *b = 0;
+        self.say(format!("{name}: {}", balance_text(0)), "");
         self.changed();
     }
 
@@ -819,20 +1068,18 @@ impl App {
         let keep = |s: &mut App, d: Dialog| s.dialog = Some(d);
         match d {
             Dialog::Help => {}
-            Dialog::Close => match k.code {
-                KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('q') => self.quit = true,
-                KeyCode::Esc | KeyCode::Char('n') => {}
-                _ => keep(self, Dialog::Close),
+            Dialog::Close { yes } => match button(&k, yes) {
+                Answer::Yes => self.quit = true,
+                Answer::No => {}
+                Answer::Pick(yes) => keep(self, Dialog::Close { yes }),
             },
-            Dialog::Reset => match k.code {
-                KeyCode::Char('y') => self.reset(),
-                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('n') => {
-                    self.say("Nothing was reset", "")
-                }
-                _ => keep(self, Dialog::Reset),
+            Dialog::Reset { yes } => match button(&k, yes) {
+                Answer::Yes => self.reset(),
+                Answer::No => self.say("Nothing was reset", ""),
+                Answer::Pick(yes) => keep(self, Dialog::Reset { yes }),
             },
-            Dialog::DeleteMix => match k.code {
-                KeyCode::Char('y') => {
+            Dialog::DeleteMix { yes } => match button(&k, yes) {
+                Answer::Yes => {
                     if self.mix < self.setup.mixes.len() {
                         let m = self.setup.mixes.remove(self.mix);
                         self.select_mix(self.mix.min(self.setup.mixes.len().saturating_sub(1)));
@@ -841,9 +1088,36 @@ impl App {
                         self.changed();
                     }
                 }
-                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('n') => {}
-                _ => keep(self, Dialog::DeleteMix),
+                Answer::No => {}
+                Answer::Pick(yes) => keep(self, Dialog::DeleteMix { yes }),
             },
+            Dialog::Pair { pair, sel } => {
+                let total = self
+                    .current()
+                    .map_or(0, |m| m.sources.len() + m.listen.len());
+                match k.code {
+                    KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => {}
+                    KeyCode::Up | KeyCode::Char('k') => keep(
+                        self,
+                        Dialog::Pair {
+                            pair,
+                            sel: sel.saturating_sub(1),
+                        },
+                    ),
+                    KeyCode::Down | KeyCode::Char('j') => keep(
+                        self,
+                        Dialog::Pair {
+                            pair,
+                            sel: (sel + 1).min(total.saturating_sub(1)),
+                        },
+                    ),
+                    KeyCode::Char(' ') | KeyCode::Char('x') if total > 0 => {
+                        self.toggle_in_pair(pair, sel);
+                        keep(self, Dialog::Pair { pair, sel });
+                    }
+                    _ => keep(self, Dialog::Pair { pair, sel }),
+                }
+            }
             Dialog::AddSource { apps, devices, sel } => {
                 let total = apps.len() + devices.len();
                 match k.code {
@@ -894,6 +1168,7 @@ impl App {
                             "on channels 1 2",
                         );
                         self.changed();
+                        self.check_feedback();
                     }
                 }
                 _ => keep(self, Dialog::AddOutput { outputs, sel }),
@@ -960,6 +1235,35 @@ impl App {
         }
     }
 
+    /// Space in the pair list: a source goes into the pair or comes out,
+    /// an output starts or stops hearing it.
+    fn toggle_in_pair(&mut self, pair: u8, sel: usize) {
+        let Some(m) = self.current_mut() else { return };
+        let (a, b) = (pair * 2 - 1, pair * 2);
+        let n = m.sources.len();
+        let msg = if sel < n {
+            let s = &mut m.sources[sel];
+            s.toggle_pair(pair);
+            if s.pairs().contains(&pair) {
+                format!("{} now goes to {a} {b}", s.name)
+            } else {
+                format!("{} no longer goes to {a} {b}", s.name)
+            }
+        } else if let Some(o) = m.listen.get_mut(sel - n) {
+            o.toggle_pair(pair);
+            if o.pairs().contains(&pair) {
+                format!("{} now hears {a} {b}", o.name)
+            } else {
+                format!("{} no longer hears {a} {b}", o.name)
+            }
+        } else {
+            return;
+        };
+        self.say(msg, "");
+        self.changed();
+        self.check_feedback();
+    }
+
     fn add_source(&mut self, p: Pick) {
         let Some(m) = self.current_mut() else { return };
         let mut s = Source::new(&p.label, &p.match_name, p.by);
@@ -986,6 +1290,7 @@ impl App {
             "It goes to 1 2. Press a number to move it.",
         );
         self.changed();
+        self.check_feedback();
     }
 
     pub fn new_mix(&mut self, name: &str, template: usize) {

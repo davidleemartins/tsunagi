@@ -22,7 +22,39 @@ pub struct Node {
     pub priority: i32,
 }
 
+/// What an output is, as far as its PipeWire names tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputKind {
+    Headphones,
+    Speakers,
+    /// Can't tell: a built-in card plays on speakers or headphones,
+    /// depending on what's plugged in.
+    Unknown,
+}
+
 impl Node {
+    /// Headphones or speakers, judged from the names PipeWire gives the
+    /// output. Built-in sound and most Bluetooth names don't say, so those
+    /// are Unknown.
+    pub fn output_kind(&self) -> OutputKind {
+        let text = format!("{} {}", self.name, self.description).to_lowercase();
+        const PHONES: [&str; 6] = [
+            "headphone",
+            "headset",
+            "earphone",
+            "earbud",
+            "airpods",
+            "hands-free",
+        ];
+        if PHONES.iter().any(|w| text.contains(w)) {
+            OutputKind::Headphones
+        } else if text.contains("speaker") {
+            OutputKind::Speakers
+        } else {
+            OutputKind::Unknown
+        }
+    }
+
     pub fn is_stream_out(&self) -> bool {
         self.class == "Stream/Output/Audio"
     }
@@ -247,12 +279,20 @@ fn link_meter(p: &mut Plan, g: &Graph, from: &[&Port], meter: &str) {
     }
 }
 
+/// Left and right linear volumes from a volume (0-150 %) and a balance.
+pub fn side_volumes(volume: u8, balance: i8) -> [f32; 2] {
+    let v = crate::setup::volume_to_linear(volume);
+    let (l, r) = crate::setup::balance_gains(balance);
+    [v * l, v * r]
+}
+
 /// One small loopback inside Tsunagi's process: `NAME.in` takes sound in,
 /// `NAME.out` sends it on, at the given volume.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoopSpec {
     pub name: String,
-    pub volume: f32,
+    /// Left and right volume (linear), so balance can tip one side down.
+    pub volume: [f32; 2],
     pub mute: bool,
 }
 
@@ -304,7 +344,7 @@ pub fn plan(setup: &Setup, g: &Graph, ours: &BTreeSet<(u32, u32)>, wait_for_rout
             let name = source_loop_name(mix, i);
             p.loops.push(LoopSpec {
                 name: name.clone(),
-                volume: crate::setup::volume_to_linear(src.volume),
+                volume: side_volumes(src.volume, src.balance),
                 mute: src.mute,
             });
             p.meters.push(source_meter_name(mix, i));
@@ -367,7 +407,7 @@ pub fn plan(setup: &Setup, g: &Graph, ours: &BTreeSet<(u32, u32)>, wait_for_rout
             let name = listen_loop_name(mix, i);
             p.loops.push(LoopSpec {
                 name: name.clone(),
-                volume: crate::setup::volume_to_linear(l.volume),
+                volume: side_volumes(l.volume, l.balance),
                 mute: l.mute,
             });
             let (Some(lin), Some(lout)) = (
