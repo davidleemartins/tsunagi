@@ -1,0 +1,402 @@
+//! Dialogs drawn over the screen: help, add, new mix, rename, the pair
+//! list, and the two-button ones (close, delete, reset).
+
+use super::*;
+
+pub(super) fn center(l: &Lay, w: i32, h: i32) -> (i32, i32) {
+    let w = w.min(l.w - 2);
+    let x = ((l.w - w) / 2).max(1);
+    let y = ((l.h - h) / 2).max(1);
+    (x, y)
+}
+
+pub(super) fn buttons(c: &mut Canvas, x: i32, w: i32, y: i32, a: &str, b: &str, first: bool) {
+    let a = format!("[ {a} ]");
+    let b = format!("[ {b} ]");
+    let total = (a.chars().count() + b.chars().count() + 5) as i32;
+    let bx = x + (w - total) / 2;
+    c.put(bx, y, &a, K::Title);
+    let b_x = bx + a.chars().count() as i32 + 5;
+    c.put(b_x, y, &b, K::Title);
+    if first {
+        c.bg(bx, y, a.chars().count() as i32, Bg::Sel);
+    } else {
+        c.bg(b_x, y, b.chars().count() as i32, Bg::Sel);
+    }
+}
+
+pub(super) fn text_box(
+    c: &mut Canvas,
+    l: &Lay,
+    title: &str,
+    w: i32,
+    lines: &[(&str, K)],
+    btn: Option<(&str, &str, bool)>,
+) {
+    let h = lines.len() as i32 + 4 + if btn.is_some() { 2 } else { 0 };
+    let (x, y) = center(l, w, h);
+    let w = w.min(l.w - 2);
+    c.dialog(x, y, w, h, title);
+    for (j, (t, k)) in lines.iter().enumerate() {
+        c.put_fit(x + 3, y + 2 + j as i32, t, w - 5, *k);
+    }
+    if let Some((a, b, first)) = btn {
+        buttons(c, x, w, y + h - 3, a, b, first);
+    }
+}
+
+pub(super) fn dialog(c: &mut Canvas, app: &App, l: &Lay, d: &Dialog) {
+    let mix_name = app.current().map(|m| m.name.clone()).unwrap_or_default();
+    match d {
+        Dialog::Help => {
+            let left = [
+                ("↑↓ ←→", "move"),
+                ("tab", "next column"),
+                ("1-9", "channel: 3 is the pair 3 4"),
+                ("⏎", "open a row, or list a pair"),
+                ("x", "take it off"),
+                ("a", "add a source or output"),
+                ("c", "add a channel pair"),
+                ("n", "new mix"),
+                ("d", "delete a mix"),
+                ("e", "rename a mix"),
+                ("t", "separate tracks on or off"),
+            ];
+            let right = [
+                ("- +", "volume"),
+                ("shift - +", "volume by 1%"),
+                ("m", "mute"),
+                ("o", "on or off"),
+                ("space", "mix on or off"),
+                ("←→ b", "balance, on its row"),
+                ("i", "details on or off"),
+                ("?", "this list"),
+                ("q", "close Tsunagi"),
+                ("R", "reset everything"),
+                ("", ""),
+            ];
+            let w = 76;
+            // Two lines per key when there's room, one when there isn't.
+            let gap = if l.h >= left.len() as i32 * 2 + 5 {
+                2
+            } else {
+                1
+            };
+            let h = left.len() as i32 * gap + 4 - gap + 1;
+            let (x, y) = center(l, w, h);
+            let w = w.min(l.w - 2);
+            c.dialog(x, y, w, h, "Keys");
+            for (j, ((ka, da), (kb, db))) in left.iter().zip(right.iter()).enumerate() {
+                let yy = y + 2 + j as i32 * gap;
+                if yy >= y + h - 1 {
+                    break;
+                }
+                c.put(x + 3, yy, ka, K::Key);
+                c.put_fit(x + 13, yy, da, 28, K::Plain);
+                if w > 50 {
+                    c.put(x + 42, yy, kb, K::Key);
+                    c.put_fit(x + 53, yy, db, w - 55, K::Plain);
+                }
+            }
+        }
+        Dialog::Close { yes } => {
+            let n = app.setup.mixes.iter().filter(|m| m.on).count();
+            let first = if n == 0 {
+                "Nothing is live, so closing changes nothing.".to_string()
+            } else {
+                format!(
+                    "Closing removes your {} and wires.",
+                    plural(n, "live mix", "live mixes")
+                )
+            };
+            let lines = [
+                (first.as_str(), K::Plain),
+                ("They'll be back next time you open this.", K::Plain),
+                ("", K::Plain),
+                (
+                    "←→ picks a button, ⏎ presses it. y closes, esc stays.",
+                    K::Dim,
+                ),
+            ];
+            text_box(
+                c,
+                l,
+                "Close Tsunagi?",
+                60,
+                &lines,
+                Some(("Close", "Stay", *yes)),
+            );
+        }
+        Dialog::Reset { yes } => {
+            let n = app.setup.mixes.len();
+            let mixes = if n == 1 {
+                "  your mix and all its wires".to_string()
+            } else {
+                format!("  your {n} mixes and all their wires")
+            };
+            let lines = [
+                ("This removes:", K::Plain),
+                (mixes.as_str(), K::Plain),
+                ("  your saved setup, so nothing comes back", K::Plain),
+                ("  next time you open Tsunagi", K::Plain),
+                ("", K::Plain),
+                (
+                    "Not touched: your speakers, mics and other devices,",
+                    K::Dim,
+                ),
+                ("other apps' settings, and PipeWire's own config.", K::Dim),
+                ("", K::Plain),
+                (
+                    "←→ picks a button, ⏎ presses it. y resets, esc cancels.",
+                    K::Plain,
+                ),
+            ];
+            text_box(
+                c,
+                l,
+                "Reset everything?",
+                62,
+                &lines,
+                Some(("Reset everything", "Cancel", *yes)),
+            );
+        }
+        Dialog::DeleteMix { yes } => {
+            let lines = [
+                ("This removes the mix and its wires, and takes it", K::Plain),
+                ("out of your saved setup.", K::Plain),
+                ("", K::Plain),
+                (
+                    "←→ picks a button, ⏎ presses it. y deletes, esc keeps it.",
+                    K::Plain,
+                ),
+            ];
+            text_box(
+                c,
+                l,
+                &format!("Delete {mix_name}?"),
+                64,
+                &lines,
+                Some(("Delete", "Keep", *yes)),
+            );
+        }
+        Dialog::Pair { pair, sel } => {
+            let (a, b) = (pair * 2 - 1, pair * 2);
+            let Some(m) = app.current() else { return };
+            let tick = |inn: &[u8], right: &[u8]| {
+                let l = inn.contains(&a);
+                let r = right.contains(&b);
+                let any = inn.iter().chain(right).any(|c| *c == a || *c == b);
+                if l && r {
+                    "[x]"
+                } else if any {
+                    "[-]"
+                } else {
+                    "[ ]"
+                }
+            };
+            let mut lines: Vec<(String, String, K, bool)> = vec![];
+            lines.push(("GOES INTO IT".into(), String::new(), K::Head, false));
+            if m.sources.is_empty() {
+                lines.push(("  no sources yet".into(), String::new(), K::Dim, false));
+            }
+            for (j, s) in m.sources.iter().enumerate() {
+                lines.push((
+                    format!("{} {}", tick(&s.strip.left, &s.strip.right), s.name),
+                    if s.strip.on {
+                        String::new()
+                    } else {
+                        "off".into()
+                    },
+                    K::Plain,
+                    j == *sel,
+                ));
+            }
+            lines.push((String::new(), String::new(), K::Plain, false));
+            lines.push(("HEARD ON".into(), String::new(), K::Head, false));
+            if m.listen.is_empty() {
+                lines.push(("  no outputs yet".into(), String::new(), K::Dim, false));
+            }
+            for (j, o) in m.listen.iter().enumerate() {
+                lines.push((
+                    format!("{} {}", tick(&o.strip.left, &o.strip.right), o.name),
+                    if o.strip.on {
+                        String::new()
+                    } else {
+                        "off".into()
+                    },
+                    K::Plain,
+                    m.sources.len() + j == *sel,
+                ));
+            }
+            pick_box(
+                c,
+                l,
+                &format!("Channels {a} {b}"),
+                &lines,
+                &[
+                    "[-] means only one side uses it.",
+                    "space ticks or unticks, esc closes.",
+                ],
+            );
+        }
+        Dialog::Rename { name } => {
+            let field = format!(
+                "Name   [ {name}▏{} ]",
+                " ".repeat(30usize.saturating_sub(name.chars().count()))
+            );
+            let lines = [
+                (field.as_str(), K::Plain),
+                ("", K::Plain),
+                ("⏎ saves, esc cancels.", K::Dim),
+            ];
+            text_box(c, l, &format!("Rename {mix_name}"), 52, &lines, None);
+        }
+        Dialog::NewMix { name, template } => {
+            let w = 64;
+            let h = 21;
+            let (x, y) = center(l, w, h);
+            let w = w.min(l.w - 2);
+            c.dialog(x, y, w, h, "New mix");
+            let field = format!(
+                "[ {name}▏{} ]",
+                " ".repeat(34usize.saturating_sub(name.chars().count()))
+            );
+            c.put(x + 3, y + 2, "Name", K::Plain);
+            c.put_fit(x + 16, y + 2, &field, w - 18, K::Plain);
+            c.put(x + 3, y + 4, "Start from", K::Plain);
+            for (j, (t, d)) in TEMPLATES.iter().enumerate() {
+                let yy = y + 5 + j as i32 * 3;
+                let on = j == *template;
+                c.put(
+                    x + 3,
+                    yy,
+                    if on { "(•)" } else { "( )" },
+                    if on { K::Key } else { K::Dim },
+                );
+                c.put(x + 7, yy, t, if on { K::Title } else { K::Plain });
+                c.put_fit(x + 7, yy + 1, d, w - 9, K::Dim);
+                if on {
+                    c.bg(x + 2, yy, w - 4, Bg::Sel);
+                }
+            }
+            c.put_fit(
+                x + 3,
+                y + 15,
+                "You can change everything after. It goes away when",
+                w - 5,
+                K::Dim,
+            );
+            c.put_fit(
+                x + 3,
+                y + 16,
+                "you close Tsunagi and comes back next time.",
+                w - 5,
+                K::Dim,
+            );
+            buttons(c, x, w, y + 18, "Create", "Cancel", true);
+        }
+        Dialog::AddSource { apps, devices, sel } => {
+            let mut lines: Vec<(String, String, K, bool)> = vec![];
+            lines.push(("APPS PLAYING NOW".into(), String::new(), K::Head, false));
+            if apps.is_empty() {
+                lines.push((
+                    "  nothing is playing right now".into(),
+                    String::new(),
+                    K::Dim,
+                    false,
+                ));
+            }
+            for (j, a) in apps.iter().enumerate() {
+                lines.push((a.label.clone(), a.what.clone(), K::Plain, j == *sel));
+            }
+            lines.push((String::new(), String::new(), K::Plain, false));
+            lines.push(("DEVICES AND MIXES".into(), String::new(), K::Head, false));
+            if devices.is_empty() {
+                lines.push(("  none".into(), String::new(), K::Dim, false));
+            }
+            for (j, d) in devices.iter().enumerate() {
+                lines.push((
+                    d.label.clone(),
+                    d.what.clone(),
+                    K::Plain,
+                    apps.len() + j == *sel,
+                ));
+            }
+            pick_box(
+                c,
+                l,
+                &format!("Add to {mix_name}"),
+                &lines,
+                &[
+                    "It goes to 1 2. Press a number after to move it.",
+                    "⏎ adds, esc cancels.",
+                ],
+            );
+        }
+        Dialog::AddOutput { outputs, sel } => {
+            let mut lines: Vec<(String, String, K, bool)> =
+                vec![("OUTPUTS".into(), String::new(), K::Head, false)];
+            if outputs.is_empty() {
+                lines.push(("  none to add".into(), String::new(), K::Dim, false));
+            }
+            for (j, o) in outputs.iter().enumerate() {
+                lines.push((o.label.clone(), o.what.clone(), K::Plain, j == *sel));
+            }
+            pick_box(
+                c,
+                l,
+                &format!("Hear {mix_name} on"),
+                &lines,
+                &[
+                    "It hears 1 2. Press a number after to change it.",
+                    "⏎ adds, esc cancels.",
+                ],
+            );
+        }
+    }
+}
+
+pub(super) fn pick_box(
+    c: &mut Canvas,
+    l: &Lay,
+    title: &str,
+    lines: &[(String, String, K, bool)],
+    foot: &[&str],
+) {
+    let w = 56;
+    let room = (l.h - 8 - foot.len() as i32 - 2).max(4) as usize;
+    // Keep the selected line in view when the list is long.
+    let selpos = lines.iter().position(|x| x.3).unwrap_or(0);
+    let start = if lines.len() > room {
+        selpos.saturating_sub(room - 1).min(lines.len() - room)
+    } else {
+        0
+    };
+    let shown = &lines[start..lines.len().min(start + room)];
+    let h = shown.len() as i32 + foot.len() as i32 + 5;
+    let (x, y) = center(l, w, h);
+    let w = w.min(l.w - 2);
+    c.dialog(x, y, w, h, title);
+    for (j, (a, b, k, on)) in shown.iter().enumerate() {
+        let yy = y + 2 + j as i32;
+        if *k == K::Plain && !a.is_empty() {
+            c.put(x + 3, yy, if *on { "▸" } else { " " }, K::Key);
+            c.put_fit(x + 5, yy, a, w - 22, if *on { K::Title } else { K::Plain });
+            c.put_fit(x + w - 16, yy, b, 14, K::Dim);
+            if *on {
+                c.bg(x + 2, yy, w - 4, Bg::Sel);
+            }
+        } else {
+            c.put_fit(x + 3, yy, a, w - 5, *k);
+        }
+    }
+    for (j, f) in foot.iter().enumerate() {
+        c.put_fit(
+            x + 3,
+            y + h - 1 - foot.len() as i32 + j as i32 - 1,
+            f,
+            w - 5,
+            K::Dim,
+        );
+    }
+}
